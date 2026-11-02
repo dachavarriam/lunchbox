@@ -6,7 +6,7 @@ import { authorizeRequest, authorizeSurface, handleAuthApi, isPrivateDemoHost, r
 import type { PipiroSurface } from "./auth";
 import { processPushOutbox, validPushSubscription } from "./push";
 import { processEmailOutbox } from "./email";
-import { checkRateLimit, pruneRateLimitCounters, rateLimitedResponse } from "./rate-limit";
+import { checkRateLimit, clientIp, pruneRateLimitCounters, rateLimitedResponse } from "./rate-limit";
 
 const jsonHeaders = {
   "Cache-Control": "no-store",
@@ -1281,8 +1281,13 @@ function securePageResponse(response: Response, env: Env): Response {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-const worker = {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+/**
+ * The actual router. Every exit from here — pages, every /api/* branch, the 404s, the 500
+ * fallback, the image optimizer — goes through this one function, so `fetch` below can apply
+ * the security headers (CSP, X-Frame-Options, HSTS, ...) to all of them from a single place
+ * instead of each handler remembering to add them itself.
+ */
+async function handleRequest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const surface = requestSurface(url, env);
 
@@ -1339,6 +1344,10 @@ const worker = {
     }
 
     if (url.pathname === "/_vinext/image") {
+      // Each unique width/format/quality combination is a real Cloudflare Images transform call,
+      // so this is a real cost surface even though allowedWidths already bounds it to a fixed list.
+      const imageRateLimit = await checkRateLimit(env, `image_optimize:${clientIp(request)}`, 120, 10 * 60);
+      if (!imageRateLimit.allowed) return rateLimitedResponse(imageRateLimit.retryAfterSeconds);
       const allowedWidths = [...DEFAULT_DEVICE_SIZES, ...DEFAULT_IMAGE_SIZES];
       return handleImageOptimization(request, {
         fetchAsset: (path) => env.ASSETS.fetch(new Request(new URL(path, request.url))),
@@ -1352,7 +1361,12 @@ const worker = {
       }, allowedWidths);
     }
 
-    return securePageResponse(await handler.fetch(request, env, ctx), env);
+    return handler.fetch(request, env, ctx);
+}
+
+const worker = {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return securePageResponse(await handleRequest(request, env, ctx), env);
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(processPushOutbox(env));
