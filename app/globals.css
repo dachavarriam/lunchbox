@@ -565,6 +565,7 @@ input:focus-visible {
 .berry { background: linear-gradient(135deg, #f7d1e3, #cc75a2); }
 .gold { background: linear-gradient(135deg, #ffe5a3, #e8b44f); }
 .hibiscus { background: linear-gradient(135deg, #f4b6c1, #b73166); }
+.no-photo { background: #f8f3ec; color: var(--muted); }
 
 .dish-badge { background: rgba(255,255,255,.92); border-radius: 999px; color: var(--navy); font-size: 8px; font-weight: 900; left: 10px; letter-spacing: .07em; padding: 5px 8px; position: absolute; text-transform: uppercase; top: 10px; z-index: 2; }
 .dish-cart-count { align-items: center; background: var(--navy); border: 3px solid rgba(255,255,255,.9); border-radius: 50%; color: #fff; display: flex; font-size: 10px; font-weight: 900; height: 33px; justify-content: center; position: absolute; right: 10px; top: 10px; width: 33px; z-index: 2; }

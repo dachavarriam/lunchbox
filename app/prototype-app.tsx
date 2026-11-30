@@ -953,7 +953,7 @@ function FamilyView({
             return (
               <article className="dish-card" key={dish.id}>
                 <button className="dish-open" disabled={availability ? !availability.open : false} onClick={() => openDish(dish)} aria-label={`${language === "es" ? "Ver y personalizar" : "View and customize"} ${language === "es" ? dish.name : dish.nameEn}`}>
-                <div className={`dish-visual ${dish.tone}`}>
+                <div className={`dish-visual ${dish.imageUrl ? dish.tone : "no-photo"}`}>
                   {dish.imageUrl
                     ? <Image className="dish-photo" src={dish.imageUrl} alt="" fill sizes="(max-width: 680px) 50vw, 25vw" unoptimized />
                     : <span className="food-emoji" aria-hidden="true"><PipiroIcon name="meal" size={48} /></span>}
@@ -1042,7 +1042,7 @@ function ProductDialog({
   return (
     <div className="modal-backdrop product-backdrop" role="presentation" onMouseDown={close}>
       <section className="product-sheet" role="dialog" aria-modal="true" aria-labelledby="product-title" onMouseDown={(event) => event.stopPropagation()}>
-        <div className={`product-hero ${dish.tone}`}>
+        <div className={`product-hero ${dish.imageUrl ? dish.tone : "no-photo"}`}>
           {dish.imageUrl
             ? <Image className="product-photo" src={dish.imageUrl} alt="" fill sizes="610px" unoptimized />
             : <span className="product-emoji" aria-hidden="true"><PipiroIcon name="meal" size={68} /></span>}
