@@ -93,11 +93,11 @@ export function EmailLoginForm({ returnTo }: { returnTo: string }) {
         onChange={(event) => setEmail(event.target.value)}
         autoComplete="email"
       />
-      {siteKey && <div id="turnstile-widget-email" className="turnstile-widget" />}
       {error && <p className="login-error" role="alert">{error}</p>}
       <button type="submit" className="email-login-submit" disabled={pending || needsVerification}>
         {pending ? "Enviando…" : "Enviar código"}
       </button>
+      {siteKey && <div id="turnstile-widget-email" className="turnstile-widget" />}
     </form>
   );
 }

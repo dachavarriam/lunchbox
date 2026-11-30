@@ -20,7 +20,6 @@ export function GoogleLoginButton({ returnTo }: { returnTo: string }) {
 
   return (
     <>
-      {siteKey && <div id="turnstile-widget-google" className="turnstile-widget" />}
       <a
         className={`google-login-button${needsVerification ? " is-disabled" : ""}`}
         href={needsVerification ? undefined : href}
@@ -30,6 +29,7 @@ export function GoogleLoginButton({ returnTo }: { returnTo: string }) {
         <GoogleIcon />
         Continuar con Google
       </a>
+      {siteKey && <div id="turnstile-widget-google" className="turnstile-widget" />}
     </>
   );
 }

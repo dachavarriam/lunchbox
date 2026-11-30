@@ -2,6 +2,24 @@
 
 Registro de trabajo de seguridad/privacidad (rama `security-upgrades`) y de las mejoras funcionales que le siguieron (rama `functional-upgrades`) — ambas ya fusionadas a `main`. Sirve de base para documentación formal más adelante.
 
+## [Unreleased] — rama `audit-hardening-nov`
+
+### 2026-11-02 — hallazgos de la pasada final + ajuste de UX en login
+
+A partir de la auditoría final (ver abajo) y de una revisión del usuario de la pantalla de login en vivo:
+
+- **fix(seguridad):** los headers de seguridad (CSP, `X-Frame-Options`, HSTS, `Referrer-Policy`, `Permissions-Policy`) solo se aplicaban a las páginas HTML — las respuestas JSON de `/api/*` y los endpoints que sirven comprobantes/fotos no los llevaban. Se extrajo el enrutador a `handleRequest()` y `fetch()` ahora aplica los headers a **todo** lo que devuelve, sin excepción. Verificado en vivo: `GET /api/public/config` ya trae el header `content-security-policy` completo.
+  Archivos: `worker/index.ts`.
+- **fix(seguridad):** `GET /_vinext/image` (el optimizador de imágenes de Cloudflare Images) no tenía rate limiting — cada combinación de ancho/formato/calidad es una transformación real y facturable, así que era el único endpoint público sin límite. Ahora tiene el mismo limitador de D1 que el resto (120 solicitudes / 10 min por IP).
+  Archivos: `worker/index.ts`.
+- **fix(ux):** el widget de Turnstile aparecía *entre* el botón de Google y el formulario de correo (y entre el campo de correo y su botón de enviar) — se sentía como "el jamón de un sándwich", según el usuario, en vez de un paso claro antes de poder continuar. Se movió para que aparezca **después** de cada acción (debajo del botón de Google; debajo de "Enviar código"), nunca interrumpiendo entre dos elementos relacionados. Sin cambio funcional — el botón sigue deshabilitado hasta resolver el reto.
+  Archivos: `app/google-login-button.tsx`, `app/email-login-form.tsx`.
+- `pnpm test` (11 pruebas), `tsc --noEmit` y `pnpm run lint` sin errores nuevos.
+
+### Checklist de seguridad/privacidad global
+
+A petición del usuario, se creó `~/.claude/CLAUDE.md` (fuera de este repo, aplica a cualquier proyecto futuro con Claude Code) con un checklist de seguridad y privacidad para apps/sitios web, construido cruzando los hallazgos de esta sesión con varios posts de Instagram sobre seguridad de "vibe coding". Es un documento vivo con una sección de "Registro de aprendizajes" para que crezca con cada proyecto en vez de reiniciar desde cero cada vez.
+
 ## [Unreleased] — rama `data-minimization-kds` (continuación)
 
 ### 2026-10-26 (continuación) — bitácora de accesos sensibles + cerrar el hueco de "entregado sin foto"
