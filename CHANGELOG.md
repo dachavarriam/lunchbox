@@ -2,7 +2,14 @@
 
 Registro de trabajo de seguridad/privacidad (rama `security-upgrades`) y de las mejoras funcionales que le siguieron (rama `functional-upgrades`) — ambas ya fusionadas a `main`. Sirve de base para documentación formal más adelante.
 
-## [Unreleased] — rama `audit-hardening-nov`
+## [Unreleased]
+
+### 2026-11-30 — platillos sin foto: fondo neutro en vez de color arbitrario
+
+- **fix(ux):** las tarjetas de platillo (cuadrícula "Elige tu almuerzo" y el modal de detalle) aplicaban un degradado de color (sunset/avocado/terracotta/etc.) a **todo** platillo, con o sin foto — cuando sí había foto el color quedaba oculto detrás, pero cuando no, se veía un bloque de color sin ningún propósito. Ahora el degradado solo aplica si hay foto; sin foto se usa un fondo crema plano (`#f8f3ec`) con el ícono de cubiertos en gris (`var(--muted)`), sin etiquetas. Verificado visualmente en local con las dos variantes (con/sin foto) una junto a otra.
+  Archivos: `app/prototype-app.tsx`, `app/globals.css`.
+
+## 2026-11 — rama `audit-hardening-nov` (fusionada a `main`)
 
 ### 2026-11-02 — hallazgos de la pasada final + ajuste de UX en login
 
