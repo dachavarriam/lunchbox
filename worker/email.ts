@@ -31,6 +31,7 @@ const emailCopy: Record<string, EmailCopyEntry> = {
   payment_receipt_requested: { subject: "Necesitamos tu comprobante", body: "Envía el comprobante de tu transferencia para que podamos confirmar tu pedido." },
   payment_receipt_reminder: { subject: "Tu pedido sigue pendiente", body: "Aún necesitamos tu comprobante para procesar el pedido." },
   payment_rejected: { subject: "No pudimos aprobar tu comprobante", body: "Revisa tu pedido y envía un nuevo comprobante." },
+  payment_card_declined: { subject: "No pudimos cobrar tu tarjeta", body: "Tu banco rechazó el cobro. Entra a Pipiro para intentar de nuevo con la misma tarjeta u otra." },
   payment_cancelled: { subject: "Tu pedido fue cancelado", body: "Administración canceló tu pedido. Revisa los detalles en Pipiro." },
   order_delivered: { subject: "Tu almuerzo fue entregado", body: "La institución confirmó la entrega del almuerzo." },
   support_request_created: { subject: "Nueva solicitud de ayuda", body: "Hay un nuevo mensaje de un cliente en Administración." },

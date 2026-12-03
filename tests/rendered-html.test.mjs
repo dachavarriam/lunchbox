@@ -185,15 +185,15 @@ test("ships the local PWA assets, functional migrations and pnpm policy", async 
   assert.match(authSource, /authorizeRequest/);
   assert.match(authSource, /No tienes permiso para esta sección/);
   assert.match(authSource, /requestSurface\(url, env\) === "family"/);
-  assert.deepEqual(wranglerConfig.secrets.required, ["GOOGLE_CLIENT_SECRET", "VAPID_PRIVATE_KEY", "TURNSTILE_SECRET_KEY", "RESEND_API_KEY"]);
+  assert.deepEqual(wranglerConfig.secrets.required, ["GOOGLE_CLIENT_SECRET", "VAPID_PRIVATE_KEY", "TURNSTILE_SECRET_KEY", "RESEND_API_KEY", "CYBERSOURCE_API_KEY_ID", "CYBERSOURCE_API_SHARED_SECRET"]);
   assert.equal(Object.hasOwn(wranglerConfig.vars, "GOOGLE_CLIENT_SECRET"), false);
   assert.equal(Object.hasOwn(wranglerConfig.vars, "VAPID_PRIVATE_KEY"), false);
   assert.equal(wranglerConfig.r2_buckets.some((bucket) => bucket.binding === "PAYMENT_RECEIPTS" && bucket.bucket_name === "pipiro"), true);
   assert.match(sharedSource, /pipiro:order-draft:v1/);
   assert.match(sharedSource, /typeof cryptoApi\.randomUUID === "function"/);
   assert.doesNotMatch(prototypeSource, /requestKey: crypto\.randomUUID\(\)/);
-  assert.match(prototypeSource, /Transferencia bancaria/);
-  assert.match(prototypeSource, /Tarjeta de crédito o débito/);
+  assert.match(prototypeSource, /El pago se hace con tarjeta/);
+  assert.doesNotMatch(prototypeSource, /Transferencia bancaria/);
   assert.match(adminViewSource, /Tiempo de cocina/);
   assert.match(adminViewSource, /Accesos del personal/);
   assert.match(kitchenViewSource, /Carga de producción por platillo/);
@@ -208,7 +208,7 @@ test("ships the local PWA assets, functional migrations and pnpm policy", async 
   assert.match(sharedSource, /Tacos de birria/);
   assert.match(adminViewSource, /Ventas y pagos/);
   assert.match(adminViewSource, /Platillos más vendidos/);
-  assert.match(prototypeSource, /El comprobante es indispensable/);
+  assert.match(prototypeSource, /CardPaymentForm/);
   assert.match(adminViewSource, /Pedir comprobante/);
   assert.match(adminViewSource, /Aprobar manualmente/);
   assert.doesNotMatch(adminViewSource, /vez\$\{payment\.receipt_request_count === 1 \? "" : "es"\}/);

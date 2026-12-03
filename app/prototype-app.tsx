@@ -2,13 +2,14 @@
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
+import { CardPaymentForm } from "./card-payment-form";
 import {
   ORDER_DRAFT_KEY, PipiroIcon, base64UrlToBytes, cartItemUnitPrice, createClientKey, dishes,
   formatDateId, formatDateIdLabel, formatLongDate, getServiceDates, initialKdsOrders, isClientRecord, money,
   parseSavedOrderDraft, students, ui,
 } from "./pipiro-shared";
 import type {
-  AppNotification, Availability, BankTransferConfig, CartItem, Category, CreatedOrder, Dish, DemoOrder,
+  AppNotification, Availability, CartItem, Category, CreatedOrder, Dish, DemoOrder,
   AuthenticatedUser, FamilyDataState, InstallPromptEvent, KdsStage, Language, OptionGroup, PaymentIssue,
   PaymentMethod, PushState, SavedOrderDraft, ServiceDate, ServiceType, Student, Surface, SupportRequest,
 } from "./pipiro-shared";
@@ -34,7 +35,7 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
   const [category, setCategory] = useState<Category>("Todos");
   const [serviceType, setServiceType] = useState<ServiceType>("lunch");
   const [orderNotes, setOrderNotes] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("bank_transfer");
+  const [paymentMethod] = useState<PaymentMethod>("card");
   const [cart, setCart] = useState<CartItem[]>([]);
   const [requestKey, setRequestKey] = useState(() => createClientKey("order"));
   const [selectedDish, setSelectedDish] = useState<Dish | null>(null);
@@ -50,15 +51,6 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
   const [accountOpen, setAccountOpen] = useState(false);
   const [adminDish, setAdminDish] = useState<Dish | "new" | null>(null);
   const [availability, setAvailability] = useState<Availability | null>(null);
-  const [bankAccounts, setBankAccounts] = useState<BankTransferConfig[]>([{
-    id: "bank_default",
-    label: "BAC Credomatic",
-    bankName: "BAC Credomatic",
-    accountHolder: "CHM SA",
-    accountNumber: "Pendiente de configurar",
-    accountType: "Cuenta por configurar",
-  }]);
-  const [selectedBankAccountId, setSelectedBankAccountId] = useState("bank_default");
   const [toast, setToast] = useState<string | null>(null);
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
   const [kdsOrders, setKdsOrders] = useState(initialKdsOrders);
@@ -142,7 +134,6 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
         setServiceType(draft.serviceType);
         setSelectedDate(draft.serviceDate);
         setOrderNotes(draft.orderNotes);
-        setPaymentMethod(draft.paymentMethod);
         setCart(draft.cart);
       } else if (stored) {
         window.localStorage.removeItem(ORDER_DRAFT_KEY);
@@ -228,26 +219,13 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
         const dishUrl = surface === "family"
           ? `/api/public/dishes?date=${encodeURIComponent(selectedDate)}&service=${serviceType}`
           : `/api/demo/admin/cms?start=${encodeURIComponent(selectedDate)}`;
-        const [dishResponse, availabilityResponse, configResponse] = await Promise.all([
+        const [dishResponse, availabilityResponse] = await Promise.all([
           fetch(dishUrl, { headers: { Accept: "application/json" } }),
           surface === "family"
             ? fetch(`/api/public/availability?date=${encodeURIComponent(selectedDate)}&service=${serviceType}`, { headers: { Accept: "application/json" } })
             : Promise.resolve(null),
-          surface === "family"
-            ? fetch("/api/public/config", { headers: { Accept: "application/json" } })
-            : Promise.resolve(null),
         ]);
         if (availabilityResponse?.ok) setAvailability(await availabilityResponse.json() as Availability);
-        if (configResponse?.ok) {
-          const config = await configResponse.json() as { payments?: { bankAccounts?: BankTransferConfig[]; bankTransfer?: BankTransferConfig } };
-          const accounts = config.payments?.bankAccounts?.length
-            ? config.payments.bankAccounts
-            : config.payments?.bankTransfer ? [config.payments.bankTransfer] : [];
-          if (accounts.length) {
-            setBankAccounts(accounts);
-            setSelectedBankAccountId((current) => accounts.some((account) => account.id === current) ? current : accounts[0].id);
-          }
-        }
         if (dishResponse.ok) {
           const dishPayload = await dishResponse.json() as { dishes?: unknown[] };
           const tones = ["avocado", "terracotta", "gold", "sunset", "berry", "hibiscus"];
@@ -401,7 +379,7 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
       const creditCents = applyCredit ? Math.min(creditBalanceCents, cartTotal) : 0;
       const batchResponse = await fetch("/api/demo/payment-batches", {
         method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ orderIds: created.map((order) => order.id), requestKey, creditCents, bankAccountId: selectedBankAccountId }),
+        body: JSON.stringify({ orderIds: created.map((order) => order.id), requestKey, creditCents }),
       });
       const batchPayload = await batchResponse.json() as { paymentBatch?: { id: string; checkoutNumber: string; status: string; amountDueCents: number; expiresAt: string }; error?: string };
       if (!batchResponse.ok || !batchPayload.paymentBatch) throw new Error(batchPayload.error ?? "No se pudo agrupar el pago");
@@ -429,7 +407,6 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
     setCreatedRecipientIds([]);
     setCategory("Todos");
     setOrderNotes("");
-    setPaymentMethod("bank_transfer");
     setRequestKey(createClientKey("order"));
   };
 
@@ -695,26 +672,18 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
           updateQuantity={updateQuantity}
           confirm={confirmOrder}
           submitting={submitting}
-          paymentMethod={paymentMethod}
-          setPaymentMethod={setPaymentMethod}
           creditBalanceCents={creditBalanceCents}
           applyCredit={applyCredit}
           setApplyCredit={setApplyCredit}
-          bankAccounts={bankAccounts}
-          selectedBankAccountId={selectedBankAccountId}
-          setSelectedBankAccountId={setSelectedBankAccountId}
         />
       )}
 
       {confirmed && (
         <ConfirmationDialog
-          t={t}
           students={demoStudents.filter((student) => createdRecipientIds.includes(student.id))}
-          total={cartTotal}
           selectedDateLabel={selectedDateLabel}
           order={createdOrder}
-          bankTransfer={bankAccounts.find((account) => account.id === selectedBankAccountId) ?? bankAccounts[0]}
-          uploaded={refreshDemoOrders}
+          onApproved={refreshDemoOrders}
           close={startAnotherOrder}
         />
       )}
@@ -1120,14 +1089,9 @@ function CartDialog({
   updateQuantity,
   confirm,
   submitting,
-  paymentMethod,
-  setPaymentMethod,
   creditBalanceCents,
   applyCredit,
   setApplyCredit,
-  bankAccounts,
-  selectedBankAccountId,
-  setSelectedBankAccountId,
 }: {
   t: (typeof ui)[Language];
   language: Language;
@@ -1143,14 +1107,9 @@ function CartDialog({
   updateQuantity: (id: string, delta: number) => void;
   confirm: () => Promise<void>;
   submitting: boolean;
-  paymentMethod: PaymentMethod;
-  setPaymentMethod: (method: PaymentMethod) => void;
   creditBalanceCents: number;
   applyCredit: boolean;
   setApplyCredit: (value: boolean) => void;
-  bankAccounts: BankTransferConfig[];
-  selectedBankAccountId: string;
-  setSelectedBankAccountId: (id: string) => void;
 }) {
   const [allergiesConfirmed, setAllergiesConfirmed] = useState(false);
   return (
@@ -1207,50 +1166,32 @@ function CartDialog({
           <input type="checkbox" checked={allergiesConfirmed} onChange={(event) => setAllergiesConfirmed(event.target.checked)} />
           <span>Confirmo que revisé las alergias e instrucciones de este destinatario.</span>
         </label>
-        <fieldset className="payment-methods">
-          <legend>¿Cómo quieres pagar?</legend>
-          <button type="button" className={paymentMethod === "bank_transfer" ? "selected" : ""} onClick={() => setPaymentMethod("bank_transfer")}>
-            <span><PipiroIcon name="bank" /></span><div><strong>Transferencia bancaria</strong><small>Un comprobante para todo el pedido</small></div><i />
-          </button>
-          <button type="button" className={paymentMethod === "card" ? "selected" : ""} onClick={() => setPaymentMethod("card")}>
-            <span><PipiroIcon name="card" /></span><div><strong>Tarjeta de crédito o débito</strong><small>Disponible en una siguiente etapa</small></div><em>PRÓXIMAMENTE</em>
-          </button>
-        </fieldset>
-        {paymentMethod === "bank_transfer"
-          ? <><div className="bank-choice"><label><span>Banco para la transferencia</span><select value={selectedBankAccountId} onChange={(event) => setSelectedBankAccountId(event.target.value)}>{bankAccounts.map((account) => <option value={account.id} key={account.id}>{account.label} · {account.accountType}</option>)}</select></label><p>Al crear el pedido verás los datos completos y podrás subir un solo comprobante.</p></div><div className="payment-proof-warning" role="note"><PipiroIcon name="alert" /><div><strong>El comprobante es indispensable</strong><p>Tu orden quedará pendiente hasta que Administración confirme el pago. Sin el comprobante enviado a tiempo, el pedido no pasa a cocina y no podrá procesarse.</p></div></div></>
-          : <div className="card-coming-note">La tarjeta se habilitará únicamente cuando exista una pasarela real y confirmación segura del pago.</div>}
-        <button className="confirm-button" disabled={!allergiesConfirmed || submitting || paymentMethod === "card"} onClick={() => void confirm()}>
-          {submitting ? "Creando pedido…" : paymentMethod === "card" ? "Tarjeta próximamente" : t.confirm} <span>→</span>
+        <div className="payment-method-note"><PipiroIcon name="card" /><span>El pago se hace con tarjeta de crédito o débito en el siguiente paso.</span></div>
+        <button className="confirm-button" disabled={!allergiesConfirmed || submitting} onClick={() => void confirm()}>
+          {submitting ? "Creando pedido…" : t.confirm} <span>→</span>
         </button>
       </section>
     </div>
   );
 }
 
-function ConfirmationDialog({ students, total, selectedDateLabel, order, bankTransfer, uploaded, close }: { t: (typeof ui)[Language]; students: Student[]; total: number; selectedDateLabel: string; order: CreatedOrder | null; bankTransfer: BankTransferConfig | undefined; uploaded: () => Promise<void>; close: () => void }) {
-  const [receiptSubmitted, setReceiptSubmitted] = useState(false);
+function ConfirmationDialog({ students, selectedDateLabel, order, onApproved, close }: { students: Student[]; selectedDateLabel: string; order: CreatedOrder | null; onApproved: () => Promise<void>; close: () => void }) {
+  const [paid, setPaid] = useState(order?.paymentStatus === "approved");
   return (
     <div className="modal-backdrop success-backdrop">
       <section className="success-dialog" role="dialog" aria-modal="true" aria-labelledby="success-title">
-        <div className="success-mark"><span>✓</span></div>
+        <div className="success-mark"><span>{paid ? "✓" : "¥P"}</span></div>
         <p className="eyebrow">ORDEN {order?.orderNumber ?? "DEMO"}</p>
-        <h2 id="success-title">Pedido creado</h2>
-        <p>Realiza la transferencia y envía el comprobante a tiempo. La orden no podrá procesarse ni pasar a cocina hasta que Administración confirme el pago.</p>
+        <h2 id="success-title">{paid ? "Pedido confirmado" : "Un paso más: paga con tarjeta"}</h2>
+        <p>{paid ? "Tu pago fue aprobado y el pedido pasó a cocina." : "El pedido no pasa a cocina hasta que se apruebe el pago."}</p>
         <div className="success-ticket">
           <div><span>Para</span><strong>{students.map((student) => student.name).join(" · ")}</strong></div>
           <div><span>Entrega</span><strong>{selectedDateLabel} · 11:30 a. m. · EIS</strong></div>
-          <div><span>Total a transferir</span><strong>{money.format((order?.totalCents ?? total) / 100)}</strong></div>
-          <div className="delivery-code"><span>Referencia Pipiro para escribir en el concepto</span><strong>{order?.orderNumber ?? "DEMO"}</strong></div>
+          <div><span>Total</span><strong>{money.format((order?.totalCents ?? 0) / 100)}</strong></div>
+          <div className="delivery-code"><span>Referencia Pipiro</span><strong>{order?.orderNumber ?? "DEMO"}</strong></div>
         </div>
-        {bankTransfer && <div className="bank-instructions">
-          <div><span>Banco</span><strong>{bankTransfer.bankName}</strong></div>
-          <div><span>Titular</span><strong>{bankTransfer.accountHolder}</strong></div>
-          <div><span>Cuenta</span><strong>{bankTransfer.accountNumber}</strong></div>
-          <div><span>Tipo</span><strong>{bankTransfer.accountType}</strong></div>
-        </div>}
-        {order && order.paymentStatus !== "approved" && <ReceiptUploader paymentId={order.id} batch onUploaded={async () => { setReceiptSubmitted(true); await uploaded(); }} />}
-        <p className="transfer-help">{receiptSubmitted ? "Comprobante enviado. El pedido está en revisión administrativa." : "La referencia Pipiro identifica tu orden; no es el número de operación que genera el banco."}</p>
-        <button className="confirm-button" onClick={close}>{receiptSubmitted ? "Listo" : "Subir después desde Mis pedidos"}</button>
+        {order && !paid && <CardPaymentForm paymentBatchId={order.id} amountCents={order.totalCents} onApproved={async () => { setPaid(true); await onApproved(); }} />}
+        <button className="confirm-button" onClick={close}>{paid ? "Listo" : "Pagar después desde Mis pedidos"}</button>
       </section>
     </div>
   );
@@ -1513,10 +1454,18 @@ function OrderHistoryDialog({ orders, issues, close, refreshed }: { orders: Demo
           {orders.map((order, index) => (
             <article key={order.id}>
               <div className="history-order-summary"><strong>{order.order_number}</strong><span>{order.student_name} · {order.service_date} · {order.delivery_time}</span><small>{order.dish}</small></div>
-              <div className="history-order-meta"><b>{money.format(order.total_cents / 100)}</b><em className={`status-${order.status}`}>{orderStatus[order.status] ?? order.status}</em></div>
+              <div className="history-order-meta"><b>{money.format(order.total_cents / 100)}</b><em className={`status-${order.status}`}>{order.status === "submitted" && order.payment_method === "card" ? (order.payment_status === "rejected" ? "Pago rechazado" : "Pago pendiente") : orderStatus[order.status] ?? order.status}</em></div>
               {order.status !== "cancelled" && order.payment_method.includes("transfer") && ((order.payment_status === "pending" && !order.receipt_object_key) || order.payment_status === "rejected") &&
                 (!order.payment_batch_id || orders.findIndex((candidate) => candidate.payment_batch_id === order.payment_batch_id && candidate.status !== "cancelled") === index) && (
                 <ReceiptUploader orderId={order.id} paymentId={order.payment_batch_id ?? undefined} batch={Boolean(order.payment_batch_id)} compact onUploaded={refreshed} />
+              )}
+              {order.status !== "cancelled" && order.payment_method === "card" && order.payment_batch_id && (order.payment_status === "pending" || order.payment_status === "rejected") &&
+                orders.findIndex((candidate) => candidate.payment_batch_id === order.payment_batch_id && candidate.status !== "cancelled") === index && (
+                <CardPaymentForm
+                  paymentBatchId={order.payment_batch_id}
+                  amountCents={orders.filter((candidate) => candidate.payment_batch_id === order.payment_batch_id && candidate.status !== "cancelled").reduce((sum, candidate) => sum + candidate.total_cents, 0)}
+                  onApproved={refreshed}
+                />
               )}
               {order.payment_status === "under_review" && <div className="history-payment-state">Comprobante enviado · en revisión</div>}
               {order.status === "delivered" && Boolean(order.has_delivery_photo) && (

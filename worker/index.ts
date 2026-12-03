@@ -7,6 +7,7 @@ import type { PipiroSurface } from "./auth";
 import { processPushOutbox, validPushSubscription } from "./push";
 import { processEmailOutbox } from "./email";
 import { checkRateLimit, clientIp, pruneRateLimitCounters, rateLimitedResponse } from "./rate-limit";
+import { chargeTransientToken, createCaptureContext } from "./cybersource";
 
 const jsonHeaders = {
   "Cache-Control": "no-store",
@@ -347,6 +348,8 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
     const sensitiveRoute = [
       { test: () => url.pathname === "/api/demo/orders", bucket: "orders", limit: 30 },
       { test: () => url.pathname === "/api/demo/payment-batches", bucket: "payment_batches", limit: 15 },
+      { test: () => /^\/api\/demo\/payment-batches\/[^/]+\/capture-context$/.test(url.pathname), bucket: "capture_context", limit: 20 },
+      { test: () => /^\/api\/demo\/payment-batches\/[^/]+\/charge$/.test(url.pathname), bucket: "card_charge", limit: 8 },
       { test: () => url.pathname === "/api/demo/support", bucket: "support", limit: 5 },
       { test: () => /^\/api\/demo\/payment-batches\/[^/]+\/receipt$/.test(url.pathname), bucket: "receipt", limit: 10 },
       { test: () => /^\/api\/demo\/payments\/[^/]+\/receipt$/.test(url.pathname), bucket: "receipt", limit: 10 },
@@ -439,7 +442,6 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
     const body = await readBoundedJson(request);
     if (!isRecord(body) || !Array.isArray(body.orderIds) || body.orderIds.length < 1 || body.orderIds.length > 10 ||
         body.orderIds.some((id) => typeof id !== "string") || typeof body.requestKey !== "string" || body.requestKey.length < 8 ||
-        typeof body.bankAccountId !== "string" ||
         typeof body.creditCents !== "number" || !Number.isInteger(body.creditCents) || body.creditCents < 0) {
       return json({ error: "Checkout inválido" }, { status: 400 });
     }
@@ -468,9 +470,6 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
     ).bind(...uniqueOrderIds).all();
     if (existingLinks.results.length) return json({ error: "Uno de los pedidos ya pertenece a otro pago" }, { status: 409 });
     const subtotal = orderResult.results.reduce((sum, order) => sum + order.total_cents, 0);
-    const bankAccount = await env.DB.prepare("SELECT id FROM bank_accounts WHERE id = ? AND is_active = 1 LIMIT 1")
-      .bind(body.bankAccountId).first<{ id: string }>();
-    if (!bankAccount) return json({ error: "Selecciona una cuenta bancaria disponible" }, { status: 409 });
     const balance = await env.DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS value FROM credit_ledger WHERE user_id = ?")
       .bind(actorUserId).first<{ value: number }>();
     const creditApplied = Math.min(body.creditCents, balance?.value ?? 0, subtotal);
@@ -484,11 +483,11 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO payment_batches (id, checkout_number, guardian_user_id, payment_method, status, subtotal_cents,
-          credit_applied_cents, amount_due_cents, expires_at, bank_account_id, reviewed_at, review_note)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'approved' THEN CURRENT_TIMESTAMP ELSE NULL END,
+          credit_applied_cents, amount_due_cents, expires_at, reviewed_at, review_note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'approved' THEN CURRENT_TIMESTAMP ELSE NULL END,
           CASE WHEN ? = 'approved' THEN 'Pagado con crédito Pipiro' ELSE NULL END)`,
-      ).bind(batchId, checkoutNumber, actorUserId, amountDue === 0 ? "credit" : creditApplied ? "credit_transfer" : "bank_transfer",
-        status, subtotal, creditApplied, amountDue, expiresAt, bankAccount.id, status, status),
+      ).bind(batchId, checkoutNumber, actorUserId, amountDue === 0 ? "credit" : "card",
+        status, subtotal, creditApplied, amountDue, expiresAt, status, status),
       ...uniqueOrderIds.map((orderId) => env.DB.prepare(
         "INSERT INTO payment_batch_orders (payment_batch_id, order_id) VALUES (?, ?)",
       ).bind(batchId, orderId)),
@@ -505,12 +504,83 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
     return json({ paymentBatch: { id: batchId, checkoutNumber, status, subtotalCents: subtotal, creditAppliedCents: creditApplied, amountDueCents: amountDue, expiresAt }, orderIds: uniqueOrderIds }, { status: 201 });
   }
 
+  const captureContextMatch = url.pathname.match(/^\/api\/demo\/payment-batches\/([^/]+)\/capture-context$/);
+  if (request.method === "POST" && captureContextMatch) {
+    const batch = await env.DB.prepare(
+      `SELECT id, amount_due_cents, status, payment_method, expires_at FROM payment_batches WHERE id = ? AND guardian_user_id = ? LIMIT 1`,
+    ).bind(captureContextMatch[1], actorUserId).first<{ id: string; amount_due_cents: number; status: string; payment_method: string; expires_at: string }>();
+    if (!batch || batch.payment_method !== "card") return json({ error: "Pago no encontrado" }, { status: 404 });
+    if (!["pending", "rejected"].includes(batch.status)) return json({ error: "Este pago ya no admite cambios" }, { status: 409 });
+    if (Date.now() >= new Date(batch.expires_at).getTime()) return json({ error: "El pago ya venció" }, { status: 409 });
+    const result = await createCaptureContext(env, {
+      amountCents: batch.amount_due_cents,
+      currency: env.DEFAULT_CURRENCY,
+      targetOrigins: isPrivateDemoHost(url.hostname) && url.protocol === "https:" ? [env.APP_ORIGIN, url.origin] : [env.APP_ORIGIN],
+      locale: env.DEFAULT_LOCALE.replace("-", "_"),
+      country: "HN",
+    });
+    if (!result.ok) return json({ error: "No se pudo iniciar el pago con tarjeta. Intenta de nuevo." }, { status: 502 });
+    return json({ captureContext: result.data });
+  }
+
+  const chargeMatch = url.pathname.match(/^\/api\/demo\/payment-batches\/([^/]+)\/charge$/);
+  if (request.method === "POST" && chargeMatch) {
+    const body = await readBoundedJson(request);
+    if (!isRecord(body) || typeof body.transientTokenJwt !== "string" || body.transientTokenJwt.length < 10 || body.transientTokenJwt.length > 8000) {
+      return json({ error: "Token de pago inválido" }, { status: 400 });
+    }
+    const claimed = await env.DB.prepare(
+      `UPDATE payment_batches SET charge_claimed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND guardian_user_id = ? AND payment_method = 'card' AND status IN ('pending', 'rejected')
+       AND (charge_claimed_at IS NULL OR charge_claimed_at < datetime('now', '-2 minutes'))
+       RETURNING amount_due_cents, checkout_number`,
+    ).bind(chargeMatch[1], actorUserId).first<{ amount_due_cents: number; checkout_number: string }>();
+    if (!claimed) return json({ error: "Este pago ya se está procesando o ya no admite cambios" }, { status: 409 });
+    const outcome = await chargeTransientToken(env, {
+      transientTokenJwt: body.transientTokenJwt,
+      amountCents: claimed.amount_due_cents,
+      currency: env.DEFAULT_CURRENCY,
+      clientReferenceCode: claimed.checkout_number,
+    });
+    if (outcome.approved) {
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE payment_batches SET status = 'approved', cybersource_transaction_id = ?, cybersource_auth_code = ?,
+           card_brand = ?, card_last4 = ?, decline_reason = NULL, reviewed_at = CURRENT_TIMESTAMP,
+           review_note = 'Pagado con tarjeta (Cybersource)', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        ).bind(outcome.transactionId, outcome.authCode, outcome.cardBrand, outcome.cardLast4, chargeMatch[1]),
+        env.DB.prepare(
+          `UPDATE orders SET status = 'confirmed', updated_at = CURRENT_TIMESTAMP
+           WHERE id IN (SELECT order_id FROM payment_batch_orders WHERE payment_batch_id = ?) AND status = 'submitted'`,
+        ).bind(chargeMatch[1]),
+        env.DB.prepare("INSERT INTO notifications (id, user_id, channel, template_key) VALUES (?, ?, 'in_app', 'payment_approved')")
+          .bind(crypto.randomUUID(), actorUserId),
+        env.DB.prepare("INSERT INTO notification_outbox (id, user_id, channel, template_key, payload_json) VALUES (?, ?, 'email', 'payment_approved', ?)")
+          .bind(crypto.randomUUID(), actorUserId, JSON.stringify({ paymentBatchId: chargeMatch[1] })),
+        env.DB.prepare("INSERT INTO notification_outbox (id, user_id, channel, template_key, payload_json) VALUES (?, ?, 'push', 'payment_approved', ?)")
+          .bind(crypto.randomUUID(), actorUserId, JSON.stringify({ paymentBatchId: chargeMatch[1] })),
+        env.DB.prepare("INSERT INTO audit_log (id, actor_user_id, action, entity_type, entity_id, metadata_json) VALUES (?, ?, 'payment_batch.card_charged', 'payment_batch', ?, ?)")
+          .bind(crypto.randomUUID(), actorUserId, chargeMatch[1], JSON.stringify({ transactionId: outcome.transactionId, cardBrand: outcome.cardBrand, cardLast4: outcome.cardLast4 })),
+      ]);
+      return json({ ok: true, paymentStatus: "approved" });
+    }
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE payment_batches SET status = 'rejected', decline_reason = ?, charge_claimed_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      ).bind(outcome.declineReason, chargeMatch[1]),
+      env.DB.prepare("INSERT INTO notifications (id, user_id, channel, template_key) VALUES (?, ?, 'in_app', 'payment_card_declined')")
+        .bind(crypto.randomUUID(), actorUserId),
+      env.DB.prepare("INSERT INTO notification_outbox (id, user_id, channel, template_key, payload_json) VALUES (?, ?, 'email', 'payment_card_declined', ?)")
+        .bind(crypto.randomUUID(), actorUserId, JSON.stringify({ paymentBatchId: chargeMatch[1] })),
+      env.DB.prepare("INSERT INTO audit_log (id, actor_user_id, action, entity_type, entity_id, metadata_json) VALUES (?, ?, 'payment_batch.card_declined', 'payment_batch', ?, ?)")
+        .bind(crypto.randomUUID(), actorUserId, chargeMatch[1], JSON.stringify({ declineReason: outcome.declineReason })),
+    ]);
+    return json({ ok: false, paymentStatus: "rejected", error: "Tu tarjeta fue rechazada. Puedes intentar de nuevo." }, { status: 402 });
+  }
+
   if (request.method === "POST" && url.pathname === "/api/demo/orders") {
     const input = parseCreateOrder(await readBoundedJson(request));
     if (!input) return json({ error: "Invalid order" }, { status: 400 });
-    if (input.paymentMethod === "card") {
-      return json({ error: "El pago con tarjeta estará disponible próximamente. Selecciona transferencia para continuar." }, { status: 409 });
-    }
 
     const prior = await env.DB.prepare(
       `SELECT o.id, o.order_number, o.status, o.total_cents
@@ -1253,16 +1323,20 @@ function contentSecurityPolicy(env: Env): string {
   // query string, and CSP path matching is exact — so the whole origin is
   // allowed rather than one exact, non-wildcardable path). Its beacon posts to
   // our own /cdn-cgi/rum, which connect-src 'self' already covers.
+  // *.cybersource.com is Unified Checkout — the capture context names a
+  // per-session script host (e.g. testup.cybersource.com in sandbox) that we
+  // don't control, and the widget itself opens an iframe and posts card data
+  // to Cybersource directly, never through our server.
   const mediaOrigin = (() => { try { return new URL(env.PUBLIC_MEDIA_BASE_URL).origin; } catch { return null; } })();
   return [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://static.cloudflareinsights.com",
-    "style-src 'self' 'unsafe-inline'",
+    "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://static.cloudflareinsights.com https://*.cybersource.com",
+    "style-src 'self' 'unsafe-inline' https://*.cybersource.com",
     // blob: is for the delivery-photo preview (URL.createObjectURL on the locally selected file, before upload).
     `img-src 'self' data: blob:${mediaOrigin ? ` ${mediaOrigin}` : ""}`,
     "font-src 'self'",
-    "connect-src 'self' https://challenges.cloudflare.com",
-    "frame-src https://challenges.cloudflare.com",
+    "connect-src 'self' https://challenges.cloudflare.com https://*.cybersource.com",
+    "frame-src https://challenges.cloudflare.com https://*.cybersource.com",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",
