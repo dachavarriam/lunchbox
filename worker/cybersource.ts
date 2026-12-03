@@ -109,10 +109,10 @@ export async function createCaptureContext(env: Env, input: CaptureContextInput)
     targetOrigins: input.targetOrigins,
     locale: input.locale,
     country: input.country,
+    // allowedPaymentTypes queda sin fijar a propósito: así Unified Checkout ofrece también
+    // Apple Pay / Google Pay / Click to Pay cuando el dispositivo los soporta, no solo tarjeta
+    // manual — más fácil para la familia, decisión explícita del negocio.
     allowedCardNetworks: ["VISA", "MASTERCARD", "AMEX"],
-    // Sin esto, Unified Checkout puede ofrecer Click to Pay / Apple Pay / Google Pay según la
-    // configuración del comercio — solo queremos la entrada manual de tarjeta por ahora.
-    allowedPaymentTypes: ["PANENTRY"],
     data: {
       orderInformation: {
         amountDetails: { totalAmount: (input.amountCents / 100).toFixed(2), currency: input.currency },
