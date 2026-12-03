@@ -1454,10 +1454,18 @@ function OrderHistoryDialog({ orders, issues, close, refreshed }: { orders: Demo
           {orders.map((order, index) => (
             <article key={order.id}>
               <div className="history-order-summary"><strong>{order.order_number}</strong><span>{order.student_name} · {order.service_date} · {order.delivery_time}</span><small>{order.dish}</small></div>
-              <div className="history-order-meta"><b>{money.format(order.total_cents / 100)}</b><em className={`status-${order.status}`}>{orderStatus[order.status] ?? order.status}</em></div>
+              <div className="history-order-meta"><b>{money.format(order.total_cents / 100)}</b><em className={`status-${order.status}`}>{order.status === "submitted" && order.payment_method === "card" ? (order.payment_status === "rejected" ? "Pago rechazado" : "Pago pendiente") : orderStatus[order.status] ?? order.status}</em></div>
               {order.status !== "cancelled" && order.payment_method.includes("transfer") && ((order.payment_status === "pending" && !order.receipt_object_key) || order.payment_status === "rejected") &&
                 (!order.payment_batch_id || orders.findIndex((candidate) => candidate.payment_batch_id === order.payment_batch_id && candidate.status !== "cancelled") === index) && (
                 <ReceiptUploader orderId={order.id} paymentId={order.payment_batch_id ?? undefined} batch={Boolean(order.payment_batch_id)} compact onUploaded={refreshed} />
+              )}
+              {order.status !== "cancelled" && order.payment_method === "card" && order.payment_batch_id && (order.payment_status === "pending" || order.payment_status === "rejected") &&
+                orders.findIndex((candidate) => candidate.payment_batch_id === order.payment_batch_id && candidate.status !== "cancelled") === index && (
+                <CardPaymentForm
+                  paymentBatchId={order.payment_batch_id}
+                  amountCents={orders.filter((candidate) => candidate.payment_batch_id === order.payment_batch_id && candidate.status !== "cancelled").reduce((sum, candidate) => sum + candidate.total_cents, 0)}
+                  onApproved={refreshed}
+                />
               )}
               {order.payment_status === "under_review" && <div className="history-payment-state">Comprobante enviado · en revisión</div>}
               {order.status === "delivered" && Boolean(order.has_delivery_photo) && (
