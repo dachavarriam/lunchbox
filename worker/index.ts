@@ -515,7 +515,7 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
     const result = await createCaptureContext(env, {
       amountCents: batch.amount_due_cents,
       currency: env.DEFAULT_CURRENCY,
-      targetOrigins: [env.APP_ORIGIN],
+      targetOrigins: isPrivateDemoHost(url.hostname) && url.protocol === "https:" ? [env.APP_ORIGIN, url.origin] : [env.APP_ORIGIN],
       locale: env.DEFAULT_LOCALE.replace("-", "_"),
       country: "HN",
     });
@@ -581,9 +581,6 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
   if (request.method === "POST" && url.pathname === "/api/demo/orders") {
     const input = parseCreateOrder(await readBoundedJson(request));
     if (!input) return json({ error: "Invalid order" }, { status: 400 });
-    if (input.paymentMethod === "card") {
-      return json({ error: "El pago con tarjeta estará disponible próximamente. Selecciona transferencia para continuar." }, { status: 409 });
-    }
 
     const prior = await env.DB.prepare(
       `SELECT o.id, o.order_number, o.status, o.total_cents
@@ -1326,16 +1323,20 @@ function contentSecurityPolicy(env: Env): string {
   // query string, and CSP path matching is exact — so the whole origin is
   // allowed rather than one exact, non-wildcardable path). Its beacon posts to
   // our own /cdn-cgi/rum, which connect-src 'self' already covers.
+  // *.cybersource.com is Unified Checkout — the capture context names a
+  // per-session script host (e.g. testup.cybersource.com in sandbox) that we
+  // don't control, and the widget itself opens an iframe and posts card data
+  // to Cybersource directly, never through our server.
   const mediaOrigin = (() => { try { return new URL(env.PUBLIC_MEDIA_BASE_URL).origin; } catch { return null; } })();
   return [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://static.cloudflareinsights.com",
-    "style-src 'self' 'unsafe-inline'",
+    "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://static.cloudflareinsights.com https://*.cybersource.com",
+    "style-src 'self' 'unsafe-inline' https://*.cybersource.com",
     // blob: is for the delivery-photo preview (URL.createObjectURL on the locally selected file, before upload).
     `img-src 'self' data: blob:${mediaOrigin ? ` ${mediaOrigin}` : ""}`,
     "font-src 'self'",
-    "connect-src 'self' https://challenges.cloudflare.com",
-    "frame-src https://challenges.cloudflare.com",
+    "connect-src 'self' https://challenges.cloudflare.com https://*.cybersource.com",
+    "frame-src https://challenges.cloudflare.com https://*.cybersource.com",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",

@@ -17,10 +17,20 @@ function decodeJwtPayload(jwt: string): Record<string, unknown> {
   return JSON.parse(atob(padded)) as Record<string, unknown>;
 }
 
+// Module-level so every caller — including React's dev-mode double-mount — awaits the
+// one real load/error event instead of seeing a script tag mid-flight and assuming it's ready.
+const scriptLoadPromises = new Map<string, Promise<void>>();
+
 function loadScript(src: string, integrity: string | undefined): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[src="${src}"]`);
-    if (existing) { resolve(); return; }
+  const cached = scriptLoadPromises.get(src);
+  if (cached) return cached;
+  const promise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(`script[src="${src}"]`);
+    if (existing) {
+      existing.addEventListener("load", () => resolve());
+      existing.addEventListener("error", () => reject(new Error("No se pudo cargar el formulario de pago seguro.")));
+      return;
+    }
     const script = document.createElement("script");
     script.src = src;
     if (integrity) { script.integrity = integrity; script.crossOrigin = "anonymous"; }
@@ -28,6 +38,8 @@ function loadScript(src: string, integrity: string | undefined): Promise<void> {
     script.onerror = () => reject(new Error("No se pudo cargar el formulario de pago seguro."));
     document.head.appendChild(script);
   });
+  scriptLoadPromises.set(src, promise);
+  return promise;
 }
 
 /** Renders Cybersource Unified Checkout — card entry and 3D Secure stay inside Cybersource's hosted widget. */
