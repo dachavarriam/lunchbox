@@ -47,7 +47,7 @@ export async function buildAuthToken(
   resourcePath: string,
   bodyBytes: Uint8Array | null,
 ): Promise<string> {
-  const header = { alg: "HS256", kid: env.CYBERSOURCE_API_KEY_ID };
+  const header = { alg: "HS256", typ: "JWT", kid: env.CYBERSOURCE_API_KEY_ID };
   const nowSeconds = Math.floor(Date.now() / 1000);
   const claims: Record<string, string | number> = {
     iss: env.CYBERSOURCE_MERCHANT_ID,
@@ -62,7 +62,7 @@ export async function buildAuthToken(
   };
   if (bodyBytes) {
     claims.digest = await sha256Base64(bodyBytes);
-    claims["digest-algorithm"] = "SHA-256";
+    claims.digestAlgorithm = "SHA-256";
   }
   const signingInput = `${base64Url(utf8Bytes(JSON.stringify(header)))}.${base64Url(utf8Bytes(JSON.stringify(claims)))}`;
   const secretBytes = base64ToBytes(env.CYBERSOURCE_API_SHARED_SECRET);

@@ -42,7 +42,7 @@ test("buildAuthToken includes a SHA-256 digest claim for a POST body", async () 
   const claims = decodeSegment(token.split(".")[1]);
   const digest = createHash("sha256").update(body).digest("base64");
   assert.equal(claims.digest, digest);
-  assert.equal(claims["digest-algorithm"], "SHA-256");
+  assert.equal(claims.digestAlgorithm, "SHA-256");
 });
 
 test("chargeTransientToken reports an approved sale with mapped card brand", async () => {
