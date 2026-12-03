@@ -1100,6 +1100,9 @@ input:focus-visible {
 }
 
 @media (max-width: 680px) {
+  /* iOS Safari zooms the whole page in when a focused input's font-size is under 16px —
+     several inputs set a smaller size for density on desktop, so floor it back up here. */
+  input, textarea, select { font-size: 16px !important; }
   .family-shell {
     background-image:
       linear-gradient(rgba(255, 250, 247, 0.84), rgba(255, 250, 247, 0.84)),
