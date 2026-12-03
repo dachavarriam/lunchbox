@@ -607,6 +607,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "payment.rejected": "Rechazó un pago",
   "payment.amount_mismatch": "Marcó un pago con monto distinto",
   "payment.cancelled": "Canceló un pago",
+  "payment_batch.card_charged": "Cobro con tarjeta aprobado (Cybersource)",
+  "payment_batch.card_declined": "Cobro con tarjeta rechazado (Cybersource)",
   "payment.request_receipt": "Pidió comprobante de pago",
   "payment.remind_receipt": "Envió recordatorio de comprobante",
   "support.updated": "Actualizó una solicitud de ayuda",

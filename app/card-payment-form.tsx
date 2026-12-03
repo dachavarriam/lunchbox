@@ -1,0 +1,104 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+
+type Props = {
+  paymentBatchId: string;
+  amountCents: number;
+  onApproved: () => Promise<void> | void;
+};
+
+type Status = "loading" | "ready" | "charging" | "declined" | "error";
+
+function decodeJwtPayload(jwt: string): Record<string, unknown> {
+  const segment = jwt.split(".")[1] ?? "";
+  const base64 = segment.replaceAll("-", "+").replaceAll("_", "/");
+  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+  return JSON.parse(atob(padded)) as Record<string, unknown>;
+}
+
+function loadScript(src: string, integrity: string | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${src}"]`);
+    if (existing) { resolve(); return; }
+    const script = document.createElement("script");
+    script.src = src;
+    if (integrity) { script.integrity = integrity; script.crossOrigin = "anonymous"; }
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error("No se pudo cargar el formulario de pago seguro."));
+    document.head.appendChild(script);
+  });
+}
+
+/** Renders Cybersource Unified Checkout — card entry and 3D Secure stay inside Cybersource's hosted widget. */
+export function CardPaymentForm({ paymentBatchId, amountCents, onApproved }: Props) {
+  const [status, setStatus] = useState<Status>("loading");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
+  const mountRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function start() {
+      setStatus("loading");
+      setErrorMessage(null);
+      try {
+        const contextResponse = await fetch(`/api/demo/payment-batches/${paymentBatchId}/capture-context`, { method: "POST" });
+        if (!contextResponse.ok) throw new Error("No se pudo iniciar el pago. Intenta de nuevo.");
+        const { captureContext } = await contextResponse.json() as { captureContext: string };
+        const claims = decodeJwtPayload(captureContext);
+        const context = (claims.ctx as Array<{ data?: { clientLibrary?: string; clientLibraryIntegrity?: string } }> | undefined)?.[0]?.data;
+        if (!context?.clientLibrary) throw new Error("Respuesta de pago inválida.");
+        await loadScript(context.clientLibrary, context.clientLibraryIntegrity);
+        if (cancelled || !mountRef.current) return;
+        const vas = (window as unknown as { VAS?: { UnifiedCheckout: (jwt: string) => Promise<unknown> } }).VAS;
+        if (!vas) throw new Error("No se pudo cargar el formulario de pago seguro.");
+        type UnifiedCheckoutClient = { createCheckout: (options: { autoProcessing: boolean }) => { mount: (element: HTMLElement) => Promise<string> } };
+        const client = await vas.UnifiedCheckout(captureContext) as UnifiedCheckoutClient;
+        const checkout = client.createCheckout({ autoProcessing: false });
+        mountRef.current.innerHTML = "";
+        const transientToken = await checkout.mount(mountRef.current);
+        if (cancelled) return;
+        setStatus("charging");
+        const chargeResponse = await fetch(`/api/demo/payment-batches/${paymentBatchId}/charge`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ transientTokenJwt: transientToken }),
+        });
+        if (cancelled) return;
+        if (chargeResponse.ok) {
+          setStatus("ready");
+          await onApproved();
+          return;
+        }
+        setStatus("declined");
+        const payload = await chargeResponse.json().catch(() => null) as { error?: string } | null;
+        setErrorMessage(payload?.error ?? "Tu tarjeta fue rechazada.");
+      } catch (error) {
+        if (!cancelled) {
+          setStatus("error");
+          setErrorMessage(error instanceof Error ? error.message : "No se pudo procesar el pago.");
+        }
+      }
+    }
+
+    void start();
+    return () => { cancelled = true; };
+  }, [paymentBatchId, onApproved, retryKey]);
+
+  return (
+    <div className="card-payment-form">
+      <p className="card-payment-amount">Total a cobrar: <strong>{(amountCents / 100).toLocaleString("es-HN", { style: "currency", currency: "HNL" })}</strong></p>
+      <div ref={mountRef} className="card-payment-mount" />
+      {status === "loading" && <p className="card-payment-status">Cargando formulario de pago seguro…</p>}
+      {status === "charging" && <p className="card-payment-status">Procesando tu pago…</p>}
+      {(status === "declined" || status === "error") && (
+        <div className="card-payment-error" role="alert">
+          <p>{errorMessage}</p>
+          <button type="button" onClick={() => setRetryKey((key) => key + 1)}>Reintentar</button>
+        </div>
+      )}
+    </div>
+  );
+}
