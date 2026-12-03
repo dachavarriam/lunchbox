@@ -8,7 +8,7 @@ type Props = {
   onApproved: () => Promise<void> | void;
 };
 
-type Status = "loading" | "ready" | "charging" | "declined" | "error";
+type Status = "loading" | "mounted" | "ready" | "charging" | "declined" | "error";
 
 function decodeJwtPayload(jwt: string): Record<string, unknown> {
   const segment = jwt.split(".")[1] ?? "";
@@ -71,7 +71,11 @@ export function CardPaymentForm({ paymentBatchId, amountCents, onApproved }: Pro
         const client = await vas.UnifiedCheckout(captureContext) as UnifiedCheckoutClient;
         const checkout = await client.createCheckout({ autoProcessing: false });
         mountRef.current.innerHTML = "";
-        const transientToken = await checkout.mount(`#${CSS.escape(mountId)}`);
+        // mount() doesn't resolve until the shopper finishes — flip the status as soon as we've
+        // asked it to render, so "Cargando…" doesn't sit on top of the now-visible, usable widget.
+        const mountPromise = checkout.mount(`#${CSS.escape(mountId)}`);
+        if (!cancelled) setStatus("mounted");
+        const transientToken = await mountPromise;
         if (cancelled) return;
         setStatus("charging");
         const chargeResponse = await fetch(`/api/demo/payment-batches/${paymentBatchId}/charge`, {
