@@ -1166,7 +1166,6 @@ function CartDialog({
           <input type="checkbox" checked={allergiesConfirmed} onChange={(event) => setAllergiesConfirmed(event.target.checked)} />
           <span>Confirmo que revisé las alergias e instrucciones de este destinatario.</span>
         </label>
-        <div className="payment-method-note"><PipiroIcon name="card" /><span>El pago se hace con tarjeta de crédito o débito en el siguiente paso.</span></div>
         <button className="confirm-button" disabled={!allergiesConfirmed || submitting} onClick={() => void confirm()}>
           {submitting ? "Creando pedido…" : t.confirm} <span>→</span>
         </button>
@@ -1180,10 +1179,8 @@ function ConfirmationDialog({ students, selectedDateLabel, order, onApproved, cl
   return (
     <div className="modal-backdrop success-backdrop">
       <section className="success-dialog" role="dialog" aria-modal="true" aria-labelledby="success-title">
-        <div className="success-mark"><span>{paid ? "✓" : "¥P"}</span></div>
-        <p className="eyebrow">ORDEN {order?.orderNumber ?? "DEMO"}</p>
-        <h2 id="success-title">{paid ? "Pedido confirmado" : "Un paso más: paga con tarjeta"}</h2>
-        <p>{paid ? "Tu pago fue aprobado y el pedido pasó a cocina." : "El pedido no pasa a cocina hasta que se apruebe el pago."}</p>
+        <h2 id="success-title">{paid ? "Pedido confirmado" : "Resumen y pago"}</h2>
+        {paid && <p>Tu pago fue aprobado y el pedido pasó a cocina.</p>}
         <div className="success-ticket">
           <div><span>Para</span><strong>{students.map((student) => student.name).join(" · ")}</strong></div>
           <div><span>Entrega</span><strong>{selectedDateLabel} · 11:30 a. m. · EIS</strong></div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 type Props = {
   paymentBatchId: string;
@@ -48,6 +48,7 @@ export function CardPaymentForm({ paymentBatchId, amountCents, onApproved }: Pro
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const mountRef = useRef<HTMLDivElement>(null);
+  const mountId = useId();
 
   useEffect(() => {
     let cancelled = false;
@@ -66,11 +67,11 @@ export function CardPaymentForm({ paymentBatchId, amountCents, onApproved }: Pro
         if (cancelled || !mountRef.current) return;
         const vas = (window as unknown as { VAS?: { UnifiedCheckout: (jwt: string) => Promise<unknown> } }).VAS;
         if (!vas) throw new Error("No se pudo cargar el formulario de pago seguro.");
-        type UnifiedCheckoutClient = { createCheckout: (options: { autoProcessing: boolean }) => { mount: (element: HTMLElement) => Promise<string> } };
+        type UnifiedCheckoutClient = { createCheckout: (options: { autoProcessing: boolean }) => Promise<{ mount: (selector: string) => Promise<string> }> };
         const client = await vas.UnifiedCheckout(captureContext) as UnifiedCheckoutClient;
-        const checkout = client.createCheckout({ autoProcessing: false });
+        const checkout = await client.createCheckout({ autoProcessing: false });
         mountRef.current.innerHTML = "";
-        const transientToken = await checkout.mount(mountRef.current);
+        const transientToken = await checkout.mount(`#${CSS.escape(mountId)}`);
         if (cancelled) return;
         setStatus("charging");
         const chargeResponse = await fetch(`/api/demo/payment-batches/${paymentBatchId}/charge`, {
@@ -97,12 +98,12 @@ export function CardPaymentForm({ paymentBatchId, amountCents, onApproved }: Pro
 
     void start();
     return () => { cancelled = true; };
-  }, [paymentBatchId, onApproved, retryKey]);
+  }, [paymentBatchId, onApproved, retryKey, mountId]);
 
   return (
     <div className="card-payment-form">
       <p className="card-payment-amount">Total a cobrar: <strong>{(amountCents / 100).toLocaleString("es-HN", { style: "currency", currency: "HNL" })}</strong></p>
-      <div ref={mountRef} className="card-payment-mount" />
+      <div ref={mountRef} id={mountId} className="card-payment-mount" />
       {status === "loading" && <p className="card-payment-status">Cargando formulario de pago seguro…</p>}
       {status === "charging" && <p className="card-payment-status">Procesando tu pago…</p>}
       {(status === "declined" || status === "error") && (

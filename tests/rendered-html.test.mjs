@@ -192,7 +192,6 @@ test("ships the local PWA assets, functional migrations and pnpm policy", async 
   assert.match(sharedSource, /pipiro:order-draft:v1/);
   assert.match(sharedSource, /typeof cryptoApi\.randomUUID === "function"/);
   assert.doesNotMatch(prototypeSource, /requestKey: crypto\.randomUUID\(\)/);
-  assert.match(prototypeSource, /El pago se hace con tarjeta/);
   assert.doesNotMatch(prototypeSource, /Transferencia bancaria/);
   assert.match(adminViewSource, /Tiempo de cocina/);
   assert.match(adminViewSource, /Accesos del personal/);
