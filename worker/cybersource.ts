@@ -8,33 +8,33 @@
  * Built on Web Crypto only; no Node crypto, no SDK.
  */
 
-function utf8Bytes(value: string): Uint8Array {
+function utf8Bytes(value: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(value);
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
+function bytesToBase64(bytes: Uint8Array<ArrayBuffer>): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
   return btoa(binary);
 }
 
-function base64ToBytes(value: string): Uint8Array {
+function base64ToBytes(value: string): Uint8Array<ArrayBuffer> {
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
 
-function base64Url(bytes: Uint8Array): string {
+function base64Url(bytes: Uint8Array<ArrayBuffer>): string {
   return bytesToBase64(bytes).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
 
-async function sha256Base64(bytes: Uint8Array): Promise<string> {
+async function sha256Base64(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return bytesToBase64(new Uint8Array(digest));
 }
 
-async function hmacSha256(secretBytes: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
+async function hmacSha256(secretBytes: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   const key = await crypto.subtle.importKey("raw", secretBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const signature = await crypto.subtle.sign("HMAC", key, data);
   return new Uint8Array(signature);
@@ -45,7 +45,7 @@ export async function buildAuthToken(
   env: Env,
   method: "GET" | "POST",
   resourcePath: string,
-  bodyBytes: Uint8Array | null,
+  bodyBytes: Uint8Array<ArrayBuffer> | null,
 ): Promise<string> {
   const header = { alg: "HS256", typ: "JWT", kid: env.CYBERSOURCE_API_KEY_ID };
   const nowSeconds = Math.floor(Date.now() / 1000);
@@ -77,12 +77,13 @@ async function cybersourceRequest<T>(
   method: "GET" | "POST",
   resourcePath: string,
   body: Record<string, unknown> | null,
+  accept: string,
 ): Promise<CybersourceResult<T>> {
   const bodyBytes = body ? utf8Bytes(JSON.stringify(body)) : null;
   const token = await buildAuthToken(env, method, resourcePath, bodyBytes);
   const response = await fetch(`https://${env.CYBERSOURCE_HOST}${resourcePath}`, {
     method,
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json" },
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: accept },
     body: bodyBytes ?? undefined,
   });
   const raw = await response.text();
@@ -119,7 +120,7 @@ export async function createCaptureContext(env: Env, input: CaptureContextInput)
       },
     },
   };
-  const result = await cybersourceRequest<string>(env, "POST", "/uc/v1/sessions", body);
+  const result = await cybersourceRequest<string>(env, "POST", "/uc/v1/sessions", body, "application/jwt");
   if (!result.ok) return result;
   return { ok: true, data: typeof result.data === "string" ? result.data : JSON.stringify(result.data) };
 }
@@ -164,7 +165,7 @@ export async function chargeTransientToken(env: Env, input: ChargeInput): Promis
     tokenInformation: { transientTokenJwt: input.transientTokenJwt },
     orderInformation: { amountDetails: { totalAmount: (input.amountCents / 100).toFixed(2), currency: input.currency } },
   };
-  const result = await cybersourceRequest<CybersourcePaymentResponse>(env, "POST", "/pts/v2/payments", body);
+  const result = await cybersourceRequest<CybersourcePaymentResponse>(env, "POST", "/pts/v2/payments", body, "application/hal+json");
   if (!result.ok) {
     return { approved: false, transactionId: null, authCode: null, cardBrand: null, cardLast4: null, declineReason: `http_${result.status}`, raw: result.raw };
   }

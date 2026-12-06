@@ -13,5 +13,6 @@ dist/
 .dev.vars*
 backups/
 outputs/
+scratch/
 .DS_Store
 *.tsbuildinfo
