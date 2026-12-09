@@ -1,5 +1,6 @@
 "use client";
 
+import { useCallback, useState } from "react";
 import type { ReactNode } from "react";
 
 export type Surface = "family" | "admin" | "kitchen";
@@ -166,6 +167,7 @@ export type PaymentIssue = { id: string; checkout_number: string; expected_cents
 export type AppNotification = { id: string; order_id: string | null; template_key: string; status: string; created_at: string };
 export type SupportRequest = { id: string; order_id: string | null; category: string; subject: string; message: string; status: string; admin_note: string | null; created_at: string; updated_at: string };
 export type AuthenticatedUser = { id: string; email: string; display_name: string; locale: string };
+export type NotificationPrefs = { deliveryEmail: boolean; deliveryPush: boolean; supportEmail: boolean; supportPush: boolean };
 
 export interface InstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -204,6 +206,30 @@ export function PipiroIcon({ name, size = 22 }: { name: IconName; size?: number 
 }
 
 export const ORDER_DRAFT_KEY = "pipiro:order-draft:v1";
+export const ALLERGY_ACK_KEY = "pipiro:allergy-ack:v1";
+
+type ConfirmState = { message: string; confirmLabel?: string; cancelLabel?: string; danger?: boolean; resolve: (value: boolean) => void };
+
+/** Diálogo de confirmación con la marca de Pipiro, para reemplazar window.confirm. */
+export function useConfirmDialog() {
+  const [state, setState] = useState<ConfirmState | null>(null);
+  const confirm = useCallback((message: string, options?: { confirmLabel?: string; cancelLabel?: string; danger?: boolean }) => {
+    return new Promise<boolean>((resolve) => setState({ message, resolve, ...options }));
+  }, []);
+  const settle = (value: boolean) => { state?.resolve(value); setState(null); };
+  const dialog = state ? (
+    <div className="modal-backdrop confirm-backdrop" role="presentation" onMouseDown={() => settle(false)}>
+      <section className="confirm-dialog" role="alertdialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
+        <p>{state.message}</p>
+        <div className="confirm-actions">
+          <button className="text-button" onClick={() => settle(false)}>{state.cancelLabel ?? "Cancelar"}</button>
+          <button className={state.danger ? "danger-button" : "confirm-button"} onClick={() => settle(true)}>{state.confirmLabel ?? "Confirmar"}</button>
+        </div>
+      </section>
+    </div>
+  ) : null;
+  return { confirm, dialog };
+}
 
 export type SavedOrderDraft = {
   version: 1;

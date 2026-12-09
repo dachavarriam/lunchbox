@@ -114,6 +114,9 @@ export async function createCaptureContext(env: Env, input: CaptureContextInput)
     // Apple Pay / Google Pay / Click to Pay cuando el dispositivo los soporta, no solo tarjeta
     // manual — más fácil para la familia, decisión explícita del negocio.
     allowedCardNetworks: ["VISA", "MASTERCARD", "AMEX"],
+    // La entrega es en la escuela, no a una dirección — no pedimos nada de eso.
+    // billingType "NONE" deja el formulario solo con nombre/apellido y tarjeta.
+    captureMandate: { billingType: "NONE", requestEmail: false, requestPhone: false, requestShipping: false },
     data: {
       orderInformation: {
         amountDetails: { totalAmount: (input.amountCents / 100).toFixed(2), currency: input.currency },
@@ -179,6 +182,48 @@ export async function chargeTransientToken(env: Env, input: ChargeInput): Promis
     cardBrand: cardType ? (CARD_BRAND_BY_TYPE[cardType] ?? cardType) : null,
     cardLast4: data.paymentInformation?.card?.suffix ?? null,
     declineReason: approved ? null : (data.errorInformation?.reason ?? data.status ?? "DECLINED"),
+    raw: data,
+  };
+}
+
+export type RefundInput = {
+  transactionId: string;
+  amountCents: number;
+  currency: string;
+  clientReferenceCode: string;
+};
+
+export type RefundOutcome = {
+  refunded: boolean;
+  refundTransactionId: string | null;
+  declineReason: string | null;
+  raw: unknown;
+};
+
+type CybersourceRefundResponse = {
+  id?: string;
+  status?: string;
+  errorInformation?: { reason?: string; message?: string };
+};
+
+/** Reembolsa (total o parcial) un cargo ya liquidado — así es como cancelamos un pedido ya pagado. */
+export async function refundPayment(env: Env, input: RefundInput): Promise<RefundOutcome> {
+  const body = {
+    clientReferenceInformation: { code: input.clientReferenceCode },
+    orderInformation: { amountDetails: { totalAmount: (input.amountCents / 100).toFixed(2), currency: input.currency } },
+  };
+  const result = await cybersourceRequest<CybersourceRefundResponse>(
+    env, "POST", `/pts/v2/payments/${encodeURIComponent(input.transactionId)}/refunds`, body, "application/hal+json",
+  );
+  if (!result.ok) {
+    return { refunded: false, refundTransactionId: null, declineReason: `http_${result.status}`, raw: result.raw };
+  }
+  const data = result.data;
+  const refunded = data.status === "PENDING" || data.status === "TRANSMITTED" || data.status === "COMPLETED";
+  return {
+    refunded,
+    refundTransactionId: data.id ?? null,
+    declineReason: refunded ? null : (data.errorInformation?.reason ?? data.status ?? "DECLINED"),
     raw: data,
   };
 }

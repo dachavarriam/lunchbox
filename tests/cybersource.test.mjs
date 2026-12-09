@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
-import { buildAuthToken, chargeTransientToken, createCaptureContext } from "../worker/cybersource.ts";
+import { buildAuthToken, chargeTransientToken, createCaptureContext, refundPayment } from "../worker/cybersource.ts";
 
 function decodeSegment(segment) {
   const base64 = segment.replaceAll("-", "+").replaceAll("_", "/");
@@ -87,6 +87,48 @@ test("chargeTransientToken reports a decline with the processor's reason", async
     });
     assert.equal(outcome.approved, false);
     assert.equal(outcome.declineReason, "INSUFFICIENT_FUNDS");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("refundPayment reports success and hits the refunds sub-resource of the original transaction", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestedUrl = null;
+  let sentBody = null;
+  globalThis.fetch = async (url, init) => {
+    requestedUrl = url;
+    sentBody = JSON.parse(new TextDecoder().decode(init.body));
+    return new Response(JSON.stringify({ id: "refund_789", status: "PENDING" }), { status: 201 });
+  };
+  try {
+    const outcome = await refundPayment(env, {
+      transactionId: "txn_123",
+      amountCents: 4700,
+      currency: "HNL",
+      clientReferenceCode: "C-261201-ABCDEF",
+    });
+    assert.equal(requestedUrl, `https://${env.CYBERSOURCE_HOST}/pts/v2/payments/txn_123/refunds`);
+    assert.equal(sentBody.orderInformation.amountDetails.totalAmount, "47.00");
+    assert.equal(outcome.refunded, true);
+    assert.equal(outcome.refundTransactionId, "refund_789");
+    assert.equal(outcome.declineReason, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("refundPayment reports failure with the processor's reason", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    id: "refund_000", status: "DECLINED", errorInformation: { reason: "PROCESSOR_DECLINED" },
+  }), { status: 201 });
+  try {
+    const outcome = await refundPayment(env, {
+      transactionId: "txn_456", amountCents: 1000, currency: "HNL", clientReferenceCode: "C-261201-XYZ123",
+    });
+    assert.equal(outcome.refunded, false);
+    assert.equal(outcome.declineReason, "PROCESSOR_DECLINED");
   } finally {
     globalThis.fetch = originalFetch;
   }

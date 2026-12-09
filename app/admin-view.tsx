@@ -88,7 +88,6 @@ export function AdminView({
   const [importFileName, setImportFileName] = useState("");
   const [importErrors, setImportErrors] = useState<string[]>([]);
   const [importing, setImporting] = useState(false);
-  const [reviewingOrderId, setReviewingOrderId] = useState<string | null>(null);
   const [adminSection, setAdminSection] = useState<AdminSection>("overview");
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -165,69 +164,6 @@ export function AdminView({
     }
   };
 
-  const reviewTransfer = async (paymentId: string, status: "approved" | "rejected" | "amount_mismatch") => {
-    setReviewingOrderId(paymentId);
-    try {
-      const payment = orders.find((order) => order.payment_batch_id === paymentId);
-      if (status === "approved" && !payment?.receipt_object_key &&
-          !window.confirm("Esta orden no tiene comprobante. ¿Confirmas la aprobación manual y el envío a cocina?")) return;
-      const received = status === "amount_mismatch" ? window.prompt("Monto recibido en lempiras") : null;
-      if (status === "amount_mismatch" && (received === null || !Number.isFinite(Number(received)))) return;
-      const reviewNote = status === "rejected"
-        ? window.prompt("Motivo del rechazo (el cliente recibirá esta información)")
-        : status === "amount_mismatch" ? "El monto recibido no coincide con el total del pedido" : "";
-      if (status === "rejected" && (!reviewNote || reviewNote.trim().length < 5)) return;
-      const response = await fetch(`/api/demo/admin/payment-batches/${paymentId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status, reviewNote, ...(received !== null ? { receivedCents: Math.round(Number(received) * 100) } : {}) }),
-      });
-      const payload = await response.json() as { error?: string };
-      if (!response.ok) { throwIfReauthRequired(response, payload); throw new Error(payload.error ?? "No se pudo conciliar la transferencia"); }
-      await refreshOrders();
-      showToast(status === "approved" ? "Transferencia aprobada; orden enviada a cocina" : "Transferencia rechazada");
-    } catch (error) {
-      if (error instanceof ReauthRedirect) return;
-      showToast(error instanceof Error ? error.message : "No se pudo conciliar la transferencia");
-    } finally {
-      setReviewingOrderId(null);
-    }
-  };
-
-  const paymentAction = async (paymentId: string, action: "request_receipt" | "remind_receipt" | "cancel") => {
-    const reason = action === "cancel"
-      ? window.prompt("Motivo de la cancelación (se notificará al cliente)")
-      : null;
-    if (action === "cancel" && (!reason || reason.trim().length < 5)) return;
-    if (action === "cancel" && !window.confirm("Se cancelarán todas las órdenes incluidas en este pago. ¿Deseas continuar?")) return;
-    setReviewingOrderId(paymentId);
-    try {
-      const response = await fetch(`/api/demo/admin/payment-batches/${paymentId}/action`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, reason }),
-      });
-      const payload = await response.json() as { error?: string };
-      if (!response.ok) { throwIfReauthRequired(response, payload); throw new Error(payload.error ?? "No se pudo completar la acción"); }
-      await refreshOrders();
-      showToast(action === "cancel" ? "Pedido cancelado y cliente notificado" : action === "request_receipt" ? "Solicitud de comprobante enviada" : "Recordatorio enviado");
-    } catch (error) {
-      if (error instanceof ReauthRedirect) return;
-      showToast(error instanceof Error ? error.message : "No se pudo completar la acción");
-    } finally {
-      setReviewingOrderId(null);
-    }
-  };
-
-  const transferGroupMap = new Map<string, DemoOrder[]>();
-  for (const order of orders) {
-    if (!order.payment_batch_id || !["pending", "under_review", "rejected", "amount_mismatch"].includes(order.payment_status)) continue;
-    const group = transferGroupMap.get(order.payment_batch_id);
-    if (group) group.push(order);
-    else transferGroupMap.set(order.payment_batch_id, [order]);
-  }
-  const transferGroups = [...transferGroupMap.entries()];
-  const pendingTransfers = transferGroups.map(([, batchOrders]) => batchOrders[0]);
   const confirmedCount = orders.filter((order) => order.payment_status === "approved").length;
   const firstName = adminName.trim().split(/\s+/)[0] || "Administrador";
   const flowRows = [
@@ -262,10 +198,10 @@ export function AdminView({
         <MetricCard icon="▤" value={String(orders.length)} label="Pedidos reales" detail="Clientes registrados en Pipiro" tone="blue" />
         <MetricCard icon="✓" value={String(confirmedCount)} label="Pagos aprobados" detail="Disponibles para cocina" tone="green" />
         <MetricCard icon="○" value={String(orders.filter((order) => ["confirmed", "preparing", "ready"].includes(order.status)).length)} label="En operación" detail="Preparación y empaque" tone="gold" />
-        <MetricCard icon="!" value={String(pendingTransfers.length)} label="Transferencias pendientes" detail="Revisar comprobantes" tone="red" />
       </div>}
 
       <div className="ops-grid" data-admin-section={adminSection}>
+        <PrepSummaryPanel />
         <SalesAnalyticsPanel />
         <PaymentSettingsPanel showToast={showToast} />
         <CreditAdminPanel showToast={showToast} refresh={refreshOrders} />
@@ -339,63 +275,81 @@ export function AdminView({
           </div>
         </section>
 
-        <section className="panel wide-panel transfer-panel">
-          <div className="panel-title">
-            <div><span className="panel-icon">L</span><div><h2>Conciliación de transferencias</h2><p>Comprobantes enviados por clientes</p></div></div>
-            <span className="safe-chip">{pendingTransfers.length} pendientes</span>
-          </div>
-          <div className="transfer-list">
-            {transferGroups.map(([paymentId, batchOrders]) => {
-              const payment = batchOrders[0];
-              const busy = reviewingOrderId === paymentId;
-              const total = batchOrders.reduce((sum, candidate) => sum + candidate.total_cents, 0);
-              const statusLabel = ({ pending: "Esperando comprobante", under_review: "Comprobante en revisión", rejected: "Comprobante rechazado", amount_mismatch: "Monto incorrecto" } as Record<string, string>)[payment.payment_status] ?? payment.payment_status;
-              return (
-                <article className="transfer-row transfer-detail-card" key={paymentId}>
-                  <header className="transfer-summary">
-                    <div><strong>{payment.checkout_number ?? payment.order_number}</strong><span className={`payment-state state-${payment.payment_status}`}>{statusLabel}</span></div>
-                    <b>{money.format(total / 100)}</b>
-                  </header>
-                  <div className="transfer-customer">
-                    <div><small>Comprador</small><strong>{payment.guardian_name}</strong><span>{payment.guardian_email}</span></div>
-                    <div><small>Transferencia</small><strong>{payment.bank_label ?? payment.bank_name ?? "Banco sin asignar"}</strong><span>{payment.customer_reference ? `Referencia bancaria: ${payment.customer_reference}` : "Sin referencia bancaria"}</span></div>
-                    <div><small>Entrega</small><strong>{payment.service_date} · {payment.delivery_time}</strong><span>{batchOrders.length} {batchOrders.length === 1 ? "orden" : "órdenes"} en este pago</span></div>
-                  </div>
-                  <div className="transfer-order-details">
-                    {batchOrders.map((order) => (
-                      <section key={order.id}>
-                        <div><strong>{order.student_name}</strong><span>{order.order_number} · {order.classroom}</span></div>
-                        <p>{order.dish}</p>
-                        {order.allergies && <small><b>Alergias:</b> {order.allergies}</small>}
-                        {order.special_instructions && <small><b>Instrucciones:</b> {order.special_instructions}</small>}
-                        {order.student_delivery_notes && <small><b>Entrega:</b> {order.student_delivery_notes}</small>}
-                        <em>{money.format(order.total_cents / 100)}</em>
-                      </section>
-                    ))}
-                  </div>
-                  <div className="transfer-proof">
-                    <div><strong>{payment.receipt_object_key ? `Comprobante: ${payment.receipt_original_name ?? "imagen recibida"}` : "Comprobante pendiente"}</strong>
-                      <span>{payment.receipt_submitted_at ? `Recibido: ${payment.receipt_submitted_at}` : payment.receipt_requested_at ? `Solicitado ${payment.receipt_request_count} ${payment.receipt_request_count === 1 ? "vez" : "veces"}` : "Aún no se ha solicitado desde Administración"}</span>
-                    </div>
-                    {payment.receipt_object_key && <a href={`/api/demo/admin/payments/${paymentId}/receipt`} target="_blank" rel="noreferrer">Ver comprobante</a>}
-                  </div>
-                  <div className="transfer-actions">
-                    {!payment.receipt_object_key && <button className="secondary-transfer" disabled={busy} onClick={() => void paymentAction(paymentId, "request_receipt")}>Pedir comprobante</button>}
-                    {!payment.receipt_object_key && <button className="secondary-transfer" disabled={busy} onClick={() => void paymentAction(paymentId, "remind_receipt")}>Enviar recordatorio</button>}
-                    {!payment.receipt_object_key && <button disabled={busy} onClick={() => void reviewTransfer(paymentId, "approved")}>Aprobar manualmente</button>}
-                    {payment.receipt_object_key && <button className="reject-transfer" disabled={busy} onClick={() => void reviewTransfer(paymentId, "rejected")}>Rechazar comprobante</button>}
-                    {payment.receipt_object_key && <button className="secondary-transfer" disabled={busy} onClick={() => void reviewTransfer(paymentId, "amount_mismatch")}>Monto incorrecto</button>}
-                    {payment.receipt_object_key && <button disabled={busy} onClick={() => void reviewTransfer(paymentId, "approved")}>Aprobar y enviar a cocina</button>}
-                    <button className="cancel-transfer" disabled={busy} onClick={() => void paymentAction(paymentId, "cancel")}>Cancelar pedido</button>
-                  </div>
-                </article>
-              );
-            })}
-            {!pendingTransfers.length && <div className="empty-transfer">No hay transferencias pendientes.</div>}
-          </div>
-        </section>
       </div>
     </div>
+  );
+}
+
+type PrepRow = { dishId: string; dishName: string; optionsLabel: string | null; totalQuantity: number; orderCount: number; notes: string[] };
+type PrepWindow = { serviceType: string; label: string; deliveryTime: string; totalOrders: number; rows: PrepRow[] };
+type PrepSummary = { date: string | null; availableDates: string[]; windows: PrepWindow[] };
+
+/** What to buy and cook for a given delivery day, aggregated straight from order_items — not a
+ *  per-order list like the order history or KDS, but totals an admin can shop and prep against. */
+function PrepSummaryPanel() {
+  const [summary, setSummary] = useState<PrepSummary | null>(null);
+  const [busy, setBusy] = useState(true);
+
+  const load = useCallback(async (date?: string) => {
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/demo/admin/prep-summary${date ? `?date=${encodeURIComponent(date)}` : ""}`, {
+        headers: { Accept: "application/json" },
+      });
+      const payload = response.ok ? await response.json() as PrepSummary : null;
+      setSummary(payload);
+    } catch {
+      setSummary(null);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const dayFormat = new Intl.DateTimeFormat("es-HN", { weekday: "long", day: "numeric", month: "long" });
+
+  return (
+    <section className="panel wide-panel prep-summary-panel">
+      <div className="panel-title">
+        <div>
+          <span className="panel-icon"><PipiroIcon name="bag" /></span>
+          <div><h2>Qué preparar</h2><p>Cantidades confirmadas por platillo para el día de entrega</p></div>
+        </div>
+        {Boolean(summary?.availableDates.length) && (
+          <select value={summary?.date ?? ""} onChange={(event) => void load(event.target.value)}>
+            {summary?.availableDates.map((date) => (
+              <option key={date} value={date}>{dayFormat.format(new Date(`${date}T12:00:00`))}</option>
+            ))}
+          </select>
+        )}
+      </div>
+      {busy && <div className="empty-transfer">Cargando…</div>}
+      {!busy && !summary?.windows.length && <div className="empty-transfer">No hay pedidos activos para los próximos días.</div>}
+      {!busy && summary?.windows.map((window) => (
+        <div className="prep-window" key={window.serviceType}>
+          <div className="prep-window-title"><strong>{window.label}</strong><span>{window.deliveryTime} · {window.totalOrders} pedidos</span></div>
+          {window.rows.length ? (
+            <table className="prep-table">
+              <thead><tr><th>Platillo</th><th>Cantidad</th><th>Pedidos</th></tr></thead>
+              <tbody>
+                {window.rows.map((row) => (
+                  <tr key={`${row.dishId}-${row.optionsLabel ?? ""}`}>
+                    <td>
+                      <strong>{row.dishName}</strong>
+                      {row.optionsLabel && <span className="prep-options"> · {row.optionsLabel}</span>}
+                      {row.notes.length > 0 && <em className="prep-notes">{row.notes.join(" · ")}</em>}
+                    </td>
+                    <td>×{row.totalQuantity}</td>
+                    <td>{row.orderCount}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : <div className="empty-transfer">Sin pedidos en esta jornada.</div>}
+        </div>
+      ))}
+    </section>
   );
 }
 
@@ -671,7 +625,10 @@ function MetricCard({ icon, value, label, detail, tone }: { icon: string; value:
 type EditableOption = { key: string; nameEs: string; nameEn: string; priceHnl: string };
 type EditableGroup = { key: string; nameEs: string; nameEn: string; required: boolean; options: EditableOption[] };
 
-export function AdminDishDialog({ dish, close, saved }: { dish: Dish | null; close: () => void; saved: () => Promise<void> }) {
+export function AdminDishDialog({ dish, close, saved, confirm }: {
+  dish: Dish | null; close: () => void; saved: () => Promise<void>;
+  confirm: (message: string, options?: { confirmLabel?: string; cancelLabel?: string; danger?: boolean }) => Promise<boolean>;
+}) {
   const [nameEs, setNameEs] = useState(dish?.name ?? "");
   const [nameEn, setNameEn] = useState(dish?.nameEn ?? "");
   const [descriptionEs, setDescriptionEs] = useState(dish?.description ?? "");
@@ -781,7 +738,7 @@ export function AdminDishDialog({ dish, close, saved }: { dish: Dish | null; clo
   };
 
   const deactivate = async () => {
-    if (!dish || !window.confirm(`¿Desactivar ${dish.name}?`)) return;
+    if (!dish || !(await confirm(`¿Desactivar ${dish.name}?`, { confirmLabel: "Desactivar", danger: true }))) return;
     setBusy(true);
     try {
       const response = await fetch(`/api/demo/admin/dishes/${dish.id}`, { method: "DELETE" });

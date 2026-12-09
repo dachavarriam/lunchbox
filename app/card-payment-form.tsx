@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { useTurnstile } from "./use-turnstile";
 
 type Props = {
   paymentBatchId: string;
@@ -49,6 +50,10 @@ export function CardPaymentForm({ paymentBatchId, amountCents, onApproved }: Pro
   const [retryKey, setRetryKey] = useState(0);
   const mountRef = useRef<HTMLDivElement>(null);
   const mountId = useId();
+  const turnstileId = useId();
+  const { siteKey: turnstileSiteKey, token: turnstileToken } = useTurnstile(turnstileId, "card_payment");
+  const turnstileTokenRef = useRef<string | null>(null);
+  useEffect(() => { turnstileTokenRef.current = turnstileToken; }, [turnstileToken]);
 
   useEffect(() => {
     let cancelled = false;
@@ -81,7 +86,7 @@ export function CardPaymentForm({ paymentBatchId, amountCents, onApproved }: Pro
         const chargeResponse = await fetch(`/api/demo/payment-batches/${paymentBatchId}/charge`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ transientTokenJwt: transientToken }),
+          body: JSON.stringify({ transientTokenJwt: transientToken, turnstileToken: turnstileTokenRef.current }),
         });
         if (cancelled) return;
         if (chargeResponse.ok) {
@@ -108,6 +113,7 @@ export function CardPaymentForm({ paymentBatchId, amountCents, onApproved }: Pro
     <div className="card-payment-form">
       <p className="card-payment-amount">Total a cobrar: <strong>{(amountCents / 100).toLocaleString("es-HN", { style: "currency", currency: "HNL" })}</strong></p>
       <div ref={mountRef} id={mountId} className="card-payment-mount" />
+      {turnstileSiteKey && <div id={turnstileId} className="turnstile-widget" />}
       {status === "loading" && <p className="card-payment-status">Cargando formulario de pago seguro…</p>}
       {status === "charging" && <p className="card-payment-status">Procesando tu pago…</p>}
       {(status === "declined" || status === "error") && (

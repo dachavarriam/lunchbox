@@ -7,7 +7,10 @@ import type { PipiroSurface } from "./auth";
 import { processPushOutbox, validPushSubscription } from "./push";
 import { processEmailOutbox } from "./email";
 import { checkRateLimit, clientIp, pruneRateLimitCounters, rateLimitedResponse } from "./rate-limit";
-import { chargeTransientToken, createCaptureContext } from "./cybersource";
+import { chargeTransientToken, createCaptureContext, refundPayment } from "./cybersource";
+import { expectedTurnstileHostnames, verifyTurnstileToken } from "./turnstile";
+
+const TURNSTILE_CARD_PAYMENT_ACTION = "card_payment";
 
 const jsonHeaders = {
   "Cache-Control": "no-store",
@@ -166,6 +169,27 @@ async function readBoundedJson(request: Request): Promise<unknown> {
   const contentLength = Number(request.headers.get("content-length") ?? "0");
   if (contentLength > 64_000) throw new Error("request_too_large");
   return request.json<unknown>();
+}
+
+/** Payment notifications are never optional — they're the only ones gated here. NULL/missing
+ *  prefs means "everything on", so existing guardians keep today's behavior until they opt out. */
+type NotificationPrefs = { deliveryEmail: boolean; deliveryPush: boolean; supportEmail: boolean; supportPush: boolean };
+const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = { deliveryEmail: true, deliveryPush: true, supportEmail: true, supportPush: true };
+
+function parseNotificationPrefs(raw: string | null): NotificationPrefs {
+  if (!raw) return DEFAULT_NOTIFICATION_PREFS;
+  try {
+    const parsed = JSON.parse(raw) as Partial<NotificationPrefs>;
+    return { ...DEFAULT_NOTIFICATION_PREFS, ...parsed };
+  } catch {
+    return DEFAULT_NOTIFICATION_PREFS;
+  }
+}
+
+async function loadNotificationPrefs(env: Env, userId: string): Promise<NotificationPrefs> {
+  const row = await env.DB.prepare("SELECT notification_prefs_json FROM app_users WHERE id = ? LIMIT 1")
+    .bind(userId).first<{ notification_prefs_json: string | null }>();
+  return parseNotificationPrefs(row?.notification_prefs_json ?? null);
 }
 
 async function validReceiptSignature(file: File): Promise<boolean> {
@@ -347,9 +371,9 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
   if (request.method === "POST" && !actor.demo) {
     const sensitiveRoute = [
       { test: () => url.pathname === "/api/demo/orders", bucket: "orders", limit: 30 },
-      { test: () => url.pathname === "/api/demo/payment-batches", bucket: "payment_batches", limit: 15 },
-      { test: () => /^\/api\/demo\/payment-batches\/[^/]+\/capture-context$/.test(url.pathname), bucket: "capture_context", limit: 20 },
-      { test: () => /^\/api\/demo\/payment-batches\/[^/]+\/charge$/.test(url.pathname), bucket: "card_charge", limit: 8 },
+      { test: () => url.pathname === "/api/demo/payment-batches", bucket: "payment_batches", limit: 15, alsoLimitByIp: true },
+      { test: () => /^\/api\/demo\/payment-batches\/[^/]+\/capture-context$/.test(url.pathname), bucket: "capture_context", limit: 20, alsoLimitByIp: true },
+      { test: () => /^\/api\/demo\/payment-batches\/[^/]+\/charge$/.test(url.pathname), bucket: "card_charge", limit: 8, alsoLimitByIp: true },
       { test: () => url.pathname === "/api/demo/support", bucket: "support", limit: 5 },
       { test: () => /^\/api\/demo\/payment-batches\/[^/]+\/receipt$/.test(url.pathname), bucket: "receipt", limit: 10 },
       { test: () => /^\/api\/demo\/payments\/[^/]+\/receipt$/.test(url.pathname), bucket: "receipt", limit: 10 },
@@ -358,6 +382,12 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
     if (sensitiveRoute) {
       const rateLimit = await checkRateLimit(env, `${sensitiveRoute.bucket}:${actorUserId}`, sensitiveRoute.limit, 10 * 60);
       if (!rateLimit.allowed) return rateLimitedResponse(rateLimit.retryAfterSeconds);
+      // Límite adicional por IP en los endpoints de pago: el límite por usuario no frena a alguien probando
+      // muchas cuentas distintas (o tarjetas robadas) desde la misma conexión.
+      if (sensitiveRoute.alsoLimitByIp) {
+        const ipLimit = await checkRateLimit(env, `${sensitiveRoute.bucket}_ip:${clientIp(request)}`, sensitiveRoute.limit * 3, 10 * 60);
+        if (!ipLimit.allowed) return rateLimitedResponse(ipLimit.retryAfterSeconds);
+      }
     }
   }
 
@@ -436,6 +466,25 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
     await env.DB.prepare("UPDATE push_subscriptions SET is_active = 0, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND endpoint = ?")
       .bind(actorUserId, body.endpoint).run();
     return json({ ok: true });
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/demo/notifications/preferences") {
+    return json({ preferences: await loadNotificationPrefs(env, actorUserId) });
+  }
+
+  if (request.method === "PUT" && url.pathname === "/api/demo/notifications/preferences") {
+    const body = await readBoundedJson(request);
+    const keys: Array<keyof NotificationPrefs> = ["deliveryEmail", "deliveryPush", "supportEmail", "supportPush"];
+    if (!isRecord(body) || keys.some((key) => typeof body[key] !== "boolean")) {
+      return json({ error: "Preferencias inválidas" }, { status: 400 });
+    }
+    const preferences: NotificationPrefs = {
+      deliveryEmail: body.deliveryEmail as boolean, deliveryPush: body.deliveryPush as boolean,
+      supportEmail: body.supportEmail as boolean, supportPush: body.supportPush as boolean,
+    };
+    await env.DB.prepare("UPDATE app_users SET notification_prefs_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .bind(JSON.stringify(preferences), actorUserId).run();
+    return json({ ok: true, preferences });
   }
 
   if (request.method === "POST" && url.pathname === "/api/demo/payment-batches") {
@@ -529,6 +578,11 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
     if (!isRecord(body) || typeof body.transientTokenJwt !== "string" || body.transientTokenJwt.length < 10 || body.transientTokenJwt.length > 8000) {
       return json({ error: "Token de pago inválido" }, { status: 400 });
     }
+    const turnstileOk = await verifyTurnstileToken(
+      env, typeof body.turnstileToken === "string" ? body.turnstileToken : null, clientIp(request),
+      TURNSTILE_CARD_PAYMENT_ACTION, expectedTurnstileHostnames(env, isPrivateDemoHost(url.hostname) ? url.hostname : null),
+    );
+    if (!turnstileOk) return json({ error: "No pudimos verificar que eres una persona. Recarga la página e intenta de nuevo." }, { status: 403 });
     const claimed = await env.DB.prepare(
       `UPDATE payment_batches SET charge_claimed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
        WHERE id = ? AND guardian_user_id = ? AND payment_method = 'card' AND status IN ('pending', 'rejected')
@@ -837,22 +891,54 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
     return json({ id: jobId, status: "queued" }, { status: 201 });
   }
 
+  const orderItemsMatch = url.pathname.match(/^\/api\/demo\/orders\/([^/]+)\/items$/);
+  if (request.method === "GET" && orderItemsMatch) {
+    const order = await env.DB.prepare("SELECT id FROM orders WHERE id = ? AND guardian_user_id = ? LIMIT 1")
+      .bind(orderItemsMatch[1], actorUserId).first<{ id: string }>();
+    if (!order) return json({ error: "Pedido no encontrado" }, { status: 404 });
+    const items = await env.DB.prepare(
+      "SELECT dish_id, quantity, item_notes, options_snapshot_json FROM order_items WHERE order_id = ?",
+    ).bind(order.id).all<{ dish_id: string; quantity: number; item_notes: string | null; options_snapshot_json: string | null }>();
+    return json({
+      items: items.results.map((item) => ({
+        dishId: item.dish_id,
+        quantity: item.quantity,
+        notes: item.item_notes ?? "",
+        selections: item.options_snapshot_json ? (JSON.parse(item.options_snapshot_json) as Record<string, string>) : {},
+      })),
+    });
+  }
+
   const cancelMatch = url.pathname.match(/^\/api\/demo\/orders\/([^/]+)\/cancel$/);
   if (request.method === "POST" && cancelMatch) {
     const order = await env.DB.prepare(
-      `SELECT o.id, o.status, o.total_cents, md.service_date, pbo.payment_batch_id, pb.status AS payment_status
+      `SELECT o.id, o.status, o.total_cents, o.order_number, md.service_date, pbo.payment_batch_id, pb.status AS payment_status,
+              pb.cybersource_transaction_id, pb.checkout_number
        FROM orders o JOIN menu_days md ON md.id = o.menu_day_id
        LEFT JOIN payment_batch_orders pbo ON pbo.order_id = o.id
        LEFT JOIN payment_batches pb ON pb.id = pbo.payment_batch_id
        WHERE o.id = ? AND o.guardian_user_id = ? LIMIT 1`,
     ).bind(cancelMatch[1], actorUserId).first<{
-      id: string; status: string; total_cents: number; service_date: string; payment_batch_id: string | null; payment_status: string | null;
+      id: string; status: string; total_cents: number; order_number: string; service_date: string; payment_batch_id: string | null;
+      payment_status: string | null; cybersource_transaction_id: string | null; checkout_number: string | null;
     }>();
     if (!order) return json({ error: "Pedido no encontrado" }, { status: 404 });
-    if (Date.now() >= cancellationCutoff(order.service_date).getTime()) {
-      return json({ error: "La cancelación cerró a las 8:00 p. m. del día anterior" }, { status: 409 });
+    if (["cancelled", "delivered"].includes(order.status)) return json({ error: "Este pedido ya no se puede cancelar" }, { status: 409 });
+    // Antes del corte (cocina aún no compró/preparó): reembolso automático a la tarjeta.
+    // Después del corte, o si ya está en preparación: se sigue permitiendo cancelar, pero el
+    // reembolso pasa por Administración (crédito o proceso del banco), no se intenta automático.
+    const beforeCutoff = Date.now() < cancellationCutoff(order.service_date).getTime();
+
+    let refundOutcome: Awaited<ReturnType<typeof refundPayment>> | null = null;
+    if (beforeCutoff && order.payment_status === "approved" && order.cybersource_transaction_id) {
+      refundOutcome = await refundPayment(env, {
+        transactionId: order.cybersource_transaction_id,
+        amountCents: order.total_cents,
+        currency: env.DEFAULT_CURRENCY,
+        clientReferenceCode: order.checkout_number ?? order.order_number,
+      });
     }
-    if (!["submitted", "confirmed"].includes(order.status)) return json({ error: "Este pedido ya no se puede cancelar" }, { status: 409 });
+
     const statements: D1PreparedStatement[] = [
       env.DB.prepare(
         `UPDATE menu_items SET remaining = remaining + COALESCE((SELECT SUM(quantity) FROM order_items WHERE order_id = ? AND dish_id = menu_items.dish_id), 0)
@@ -860,20 +946,46 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
       ).bind(order.id, order.id),
       env.DB.prepare("UPDATE orders SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(order.id),
       env.DB.prepare(
-        "INSERT INTO order_status_events (id, order_id, from_status, to_status, actor_user_id, note) VALUES (?, ?, ?, 'cancelled', ?, 'Cancelado por cliente antes del límite')",
-      ).bind(crypto.randomUUID(), order.id, order.status, actorUserId),
+        "INSERT INTO order_status_events (id, order_id, from_status, to_status, actor_user_id, note) VALUES (?, ?, ?, 'cancelled', ?, ?)",
+      ).bind(crypto.randomUUID(), order.id, order.status, actorUserId,
+        beforeCutoff ? "Cancelado por cliente antes del corte" : "Cancelado por cliente fuera del corte"),
     ];
     if (order.payment_status === "approved") {
-      statements.push(
-        env.DB.prepare(
-          `INSERT INTO support_requests (id, user_id, order_id, category, subject, message)
-           VALUES (?, ?, ?, 'payment', 'Crédito pendiente por cancelación', ?)`,
-        ).bind(crypto.randomUUID(), actorUserId, order.id,
-          `Revisar y crear desde Admin un crédito de L ${(order.total_cents / 100).toFixed(2)} por la cancelación ${order.id}.`),
-      );
+      if (refundOutcome?.refunded) {
+        statements.push(
+          env.DB.prepare("INSERT INTO notifications (id, user_id, channel, template_key) VALUES (?, ?, 'in_app', 'payment_refunded')")
+            .bind(crypto.randomUUID(), actorUserId),
+          env.DB.prepare("INSERT INTO notification_outbox (id, user_id, channel, template_key, payload_json) VALUES (?, ?, 'email', 'payment_refunded', ?)")
+            .bind(crypto.randomUUID(), actorUserId, JSON.stringify({ orderId: order.id, amountCents: order.total_cents })),
+          env.DB.prepare("INSERT INTO audit_log (id, actor_user_id, action, entity_type, entity_id, metadata_json) VALUES (?, ?, 'order.refunded', 'order', ?, ?)")
+            .bind(crypto.randomUUID(), actorUserId, order.id, JSON.stringify({ amountCents: order.total_cents, refundTransactionId: refundOutcome.refundTransactionId })),
+        );
+      } else {
+        // Fuera del corte (o el pedido ya en preparación), o el reembolso automático falló —
+        // en ambos casos Administración lo resuelve a mano (crédito o proceso del banco), sin bloquear la cancelación.
+        const manualReason = !beforeCutoff
+          ? "Cancelación fuera del corte de preparación — reembolso manual"
+          : `El reembolso automático falló (${refundOutcome?.declineReason ?? "sin ID de transacción"})`;
+        statements.push(
+          env.DB.prepare(
+            `INSERT INTO support_requests (id, user_id, order_id, category, subject, message)
+             VALUES (?, ?, ?, 'payment', 'Reembolso pendiente por cancelación', ?)`,
+          ).bind(crypto.randomUUID(), actorUserId, order.id,
+            `${manualReason}. Procesar reembolso de L ${(order.total_cents / 100).toFixed(2)} manualmente por la cancelación ${order.id}.`),
+          env.DB.prepare("INSERT INTO audit_log (id, actor_user_id, action, entity_type, entity_id, metadata_json) VALUES (?, ?, 'order.refund_manual_required', 'order', ?, ?)")
+            .bind(crypto.randomUUID(), actorUserId, order.id, JSON.stringify({
+              amountCents: order.total_cents,
+              reason: beforeCutoff ? (refundOutcome?.declineReason ?? "no_transaction_id") : "after_cutoff",
+            })),
+        );
+      }
     }
     await env.DB.batch(statements);
-    return json({ ok: true, orderId: order.id, creditPendingCents: order.payment_status === "approved" ? order.total_cents : 0 });
+    return json({
+      ok: true, orderId: order.id,
+      refunded: Boolean(refundOutcome?.refunded),
+      creditPendingCents: order.payment_status === "approved" && !refundOutcome?.refunded ? order.total_cents : 0,
+    });
   }
 
   if (request.method === "POST" && url.pathname === "/api/demo/support") {
@@ -1043,13 +1155,17 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
        )`,
     ).all<{ id: string; guardian_user_id: string }>();
     if (!rows.results.length) return json({ ok: true, delivered: 0 });
-    await env.DB.batch(rows.results.flatMap((order) => [
-      env.DB.prepare("UPDATE orders SET status = 'delivered', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'packed'").bind(order.id),
-      env.DB.prepare("INSERT INTO order_status_events (id, order_id, from_status, to_status, actor_user_id, note) VALUES (?, ?, 'packed', 'delivered', ?, 'Entrega masiva confirmada por KDS')").bind(crypto.randomUUID(), order.id, actorUserId),
-      env.DB.prepare("INSERT INTO notifications (id, user_id, order_id, channel, template_key) VALUES (?, ?, ?, 'in_app', 'order_delivered')").bind(crypto.randomUUID(), order.guardian_user_id, order.id),
-      env.DB.prepare("INSERT INTO notification_outbox (id, user_id, order_id, channel, template_key, payload_json) VALUES (?, ?, ?, 'email', 'order_delivered', ?)").bind(crypto.randomUUID(), order.guardian_user_id, order.id, JSON.stringify({ orderId: order.id })),
-      env.DB.prepare("INSERT INTO notification_outbox (id, user_id, order_id, channel, template_key, payload_json) VALUES (?, ?, ?, 'push', 'order_delivered', ?)").bind(crypto.randomUUID(), order.guardian_user_id, order.id, JSON.stringify({ orderId: order.id })),
-    ]));
+    const statements = (await Promise.all(rows.results.map(async (order) => {
+      const prefs = await loadNotificationPrefs(env, order.guardian_user_id);
+      return [
+        env.DB.prepare("UPDATE orders SET status = 'delivered', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'packed'").bind(order.id),
+        env.DB.prepare("INSERT INTO order_status_events (id, order_id, from_status, to_status, actor_user_id, note) VALUES (?, ?, 'packed', 'delivered', ?, 'Entrega masiva confirmada por KDS')").bind(crypto.randomUUID(), order.id, actorUserId),
+        env.DB.prepare("INSERT INTO notifications (id, user_id, order_id, channel, template_key) VALUES (?, ?, ?, 'in_app', 'order_delivered')").bind(crypto.randomUUID(), order.guardian_user_id, order.id),
+        ...(prefs.deliveryEmail ? [env.DB.prepare("INSERT INTO notification_outbox (id, user_id, order_id, channel, template_key, payload_json) VALUES (?, ?, ?, 'email', 'order_delivered', ?)").bind(crypto.randomUUID(), order.guardian_user_id, order.id, JSON.stringify({ orderId: order.id }))] : []),
+        ...(prefs.deliveryPush ? [env.DB.prepare("INSERT INTO notification_outbox (id, user_id, order_id, channel, template_key, payload_json) VALUES (?, ?, ?, 'push', 'order_delivered', ?)").bind(crypto.randomUUID(), order.guardian_user_id, order.id, JSON.stringify({ orderId: order.id }))] : []),
+      ];
+    }))).flat();
+    await env.DB.batch(statements);
     return json({ ok: true, delivered: rows.results.length });
   }
 
@@ -1076,6 +1192,7 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
     await env.PAYMENT_RECEIPTS.put(objectKey, photo.stream(), {
       httpMetadata: { contentType: photo.type }, customMetadata: { orderId: order.id, purpose: "delivery-photo" },
     });
+    const deliveryPrefs = await loadNotificationPrefs(env, order.guardian_user_id);
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO delivery_confirmations (id, order_id, delivered_by_user_id, photo_object_key, photo_content_type)
@@ -1086,8 +1203,8 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
         "INSERT INTO order_status_events (id, order_id, from_status, to_status, actor_user_id, note) VALUES (?, ?, 'packed', 'delivered', ?, 'Entrega confirmada con evidencia fotográfica')",
       ).bind(crypto.randomUUID(), order.id, actorUserId),
       env.DB.prepare("INSERT INTO notifications (id, user_id, order_id, channel, template_key) VALUES (?, ?, ?, 'in_app', 'order_delivered')").bind(crypto.randomUUID(), order.guardian_user_id, order.id),
-      env.DB.prepare("INSERT INTO notification_outbox (id, user_id, order_id, channel, template_key, payload_json) VALUES (?, ?, ?, 'email', 'order_delivered', ?)").bind(crypto.randomUUID(), order.guardian_user_id, order.id, JSON.stringify({ orderId: order.id })),
-      env.DB.prepare("INSERT INTO notification_outbox (id, user_id, order_id, channel, template_key, payload_json) VALUES (?, ?, ?, 'push', 'order_delivered', ?)").bind(crypto.randomUUID(), order.guardian_user_id, order.id, JSON.stringify({ orderId: order.id })),
+      ...(deliveryPrefs.deliveryEmail ? [env.DB.prepare("INSERT INTO notification_outbox (id, user_id, order_id, channel, template_key, payload_json) VALUES (?, ?, ?, 'email', 'order_delivered', ?)").bind(crypto.randomUUID(), order.guardian_user_id, order.id, JSON.stringify({ orderId: order.id }))] : []),
+      ...(deliveryPrefs.deliveryPush ? [env.DB.prepare("INSERT INTO notification_outbox (id, user_id, order_id, channel, template_key, payload_json) VALUES (?, ?, ?, 'push', 'order_delivered', ?)").bind(crypto.randomUUID(), order.guardian_user_id, order.id, JSON.stringify({ orderId: order.id }))] : []),
     ]);
     return json({ ok: true, orderId: order.id, confirmationId });
   }

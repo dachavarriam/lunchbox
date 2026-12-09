@@ -62,8 +62,7 @@ test("keeps family, admin and kitchen surfaces on separate routes", async () => 
   assert.match(admin, /Importación masiva/);
   assert.match(admin, /Catálogo de platillos/);
   assert.match(admin, /Calendario y ventanas de pedido/);
-  assert.match(admin, /Conciliación de transferencias/);
-  assert.doesNotMatch(admin, /Elige a tu estudiante|Servicio de almuerzo/);
+  assert.doesNotMatch(admin, /Elige a tu estudiante|Servicio de almuerzo|Conciliación de transferencias/);
   assert.match(kitchen, /KDS · EIS/);
   assert.doesNotMatch(kitchen, /Elige a tu estudiante|Importación masiva/);
 });
@@ -200,7 +199,7 @@ test("ships the local PWA assets, functional migrations and pnpm policy", async 
   assert.match(sharedSource, /Escuela Internacional Sampedrana/);
   assert.match(prototypeSource, /desktop-account-nav/);
   assert.match(prototypeSource, /family-shell/);
-  assert.match(prototypeSource, /order\.status !== "cancelled" && order\.payment_method\.includes\("transfer"\)/);
+  assert.doesNotMatch(prototypeSource, /payment_method\.includes\("transfer"\)|ReceiptUploader/);
   assert.match(prototypeSource, /candidate\.payment_batch_id === order\.payment_batch_id && candidate\.status !== "cancelled"/);
   assert.doesNotMatch(prototypeSource, /Solo almuerzos|Lunch only/);
   assert.match(prototypeSource, /Alergias del perfil/);
@@ -208,9 +207,7 @@ test("ships the local PWA assets, functional migrations and pnpm policy", async 
   assert.match(adminViewSource, /Ventas y pagos/);
   assert.match(adminViewSource, /Platillos más vendidos/);
   assert.match(prototypeSource, /CardPaymentForm/);
-  assert.match(adminViewSource, /Pedir comprobante/);
-  assert.match(adminViewSource, /Aprobar manualmente/);
-  assert.doesNotMatch(adminViewSource, /vez\$\{payment\.receipt_request_count === 1 \? "" : "es"\}/);
+  assert.doesNotMatch(adminViewSource, /Pedir comprobante|Aprobar manualmente|Conciliación de transferencias/);
   assert.match(prototypeSource, /Cancelar pedido/);
   assert.doesNotMatch(prototypeSource, /Nuevo platillo|Importación masiva|Catálogo de platillos|Servicio de almuerzo|KDS · EIS/);
   assert.doesNotMatch(workerSource, /excludeDemoActor/);

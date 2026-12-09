@@ -4,13 +4,13 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import Image from "next/image";
 import { CardPaymentForm } from "./card-payment-form";
 import {
-  ORDER_DRAFT_KEY, PipiroIcon, base64UrlToBytes, cartItemUnitPrice, createClientKey, dishes,
+  ALLERGY_ACK_KEY, ORDER_DRAFT_KEY, PipiroIcon, base64UrlToBytes, cartItemUnitPrice, createClientKey, dishes,
   formatDateId, formatDateIdLabel, formatLongDate, getServiceDates, initialKdsOrders, isClientRecord, money,
-  parseSavedOrderDraft, students, ui,
+  parseSavedOrderDraft, students, ui, useConfirmDialog,
 } from "./pipiro-shared";
 import type {
   AppNotification, Availability, CartItem, Category, CreatedOrder, Dish, DemoOrder,
-  AuthenticatedUser, FamilyDataState, InstallPromptEvent, KdsStage, Language, OptionGroup, PaymentIssue,
+  AuthenticatedUser, FamilyDataState, InstallPromptEvent, KdsStage, Language, NotificationPrefs, OptionGroup, PaymentIssue,
   PaymentMethod, PushState, SavedOrderDraft, ServiceDate, ServiceType, Student, Surface, SupportRequest,
 } from "./pipiro-shared";
 
@@ -320,6 +320,7 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 2600);
   }, []);
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirmDialog();
 
   const currentStudent = demoStudents.find((student) => student.id === studentId) ?? demoStudents[0] ??
     (familyDataState === "demo" ? students[0] : undefined);
@@ -329,6 +330,9 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
   const visibleDishes = category === "Todos"
     ? [...dishesForSelectedDay].sort((left, right) => Number(right.category === "Menú del día") - Number(left.category === "Menú del día"))
     : dishesForSelectedDay.filter((dish) => dish.category === category);
+  const lastOrderForStudent = currentStudent
+    ? demoOrders.find((order) => order.student_name === currentStudent.name && order.status !== "cancelled") ?? null
+    : null;
   const cartCount = cart.reduce((total, item) => total + item.quantity, 0);
   const cartTotal = cart.reduce((total, item) => {
     const dish = catalogDishes.find((candidate) => candidate.id === item.dishId);
@@ -348,6 +352,33 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
     const dish = catalogDishes.find((candidate) => candidate.id === item.dishId);
     setSelectedDish(null);
     showToast(`${language === "es" ? "Agregado" : "Added"}: ${language === "es" ? dish?.name : dish?.nameEn}`);
+  };
+
+  const repeatLastOrder = async (orderId: string) => {
+    try {
+      const response = await fetch(`/api/demo/orders/${orderId}/items`, { headers: { Accept: "application/json" } });
+      const payload = await response.json() as { items?: Array<{ dishId: string; quantity: number; notes: string; selections: Record<string, string> }>; error?: string };
+      if (!response.ok || !payload.items) throw new Error(payload.error ?? "No se pudo repetir el pedido");
+      const available = payload.items.filter((item) => catalogDishes.some((dish) => dish.id === item.dishId && dish.isActive !== false));
+      if (!available.length) { showToast("Ese pedido ya no tiene platillos disponibles"); return; }
+      setCart((current) => {
+        let next = current;
+        for (const item of available) {
+          const selectionKey = Object.entries(item.selections).map(([groupId, optionId]) => `${groupId}:${optionId}`).join("|");
+          const key = `${studentId}:${item.dishId}|${selectionKey}|${item.notes.trim().toLocaleLowerCase("es-HN")}`;
+          const existing = next.find((candidate) => candidate.key === key);
+          next = existing
+            ? next.map((candidate) => candidate.key === key ? { ...candidate, quantity: candidate.quantity + item.quantity } : candidate)
+            : [...next, { key, studentId, dishId: item.dishId, quantity: item.quantity, selections: item.selections, notes: item.notes }];
+        }
+        return next;
+      });
+      const skipped = payload.items.length - available.length;
+      showToast(skipped > 0 ? `Pedido agregado al carrito — ${skipped} platillo${skipped === 1 ? "" : "s"} ya no disponible${skipped === 1 ? "" : "s"}` : "Pedido agregado a tu carrito");
+      setCartOpen(true);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "No se pudo repetir el pedido");
+    }
   };
 
   const updateQuantity = (key: string, delta: number) => {
@@ -588,6 +619,8 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
           pushState={pushState}
           activatePush={activatePush}
           guardianName={authenticatedUser?.display_name ?? ""}
+          lastOrderForStudent={cartCount === 0 ? lastOrderForStudent : null}
+          repeatLastOrder={repeatLastOrder}
         />
       )}
 
@@ -599,10 +632,12 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
           add={addConfiguredDish}
         />
       )}
+      {confirmDialog}
       {profileStudent && (
         <ProfileDialog
           student={profileStudent === "new" ? null : profileStudent}
           close={() => setProfileStudent(null)}
+          confirm={askConfirm}
           saved={async () => {
             setProfileStudent(null);
             await refreshDemoOrders();
@@ -616,7 +651,7 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
         />
       )}
       {accountOpen && authenticatedUser && <AccountDialog user={authenticatedUser} close={() => setAccountOpen(false)} />}
-      {historyOpen && <OrderHistoryDialog orders={demoOrders} issues={paymentIssues} close={() => setHistoryOpen(false)} refreshed={refreshDemoOrders} />}
+      {historyOpen && <OrderHistoryDialog orders={demoOrders} issues={paymentIssues} close={() => setHistoryOpen(false)} refreshed={refreshDemoOrders} confirm={askConfirm} showToast={showToast} />}
       {notificationsOpen && <NotificationCenter notifications={notifications} close={() => setNotificationsOpen(false)} openOrders={() => { setNotificationsOpen(false); setHistoryOpen(true); }} openSupport={() => { setNotificationsOpen(false); setSupportOpen(true); }} />}
       {supportOpen && <SupportDialog orders={demoOrders} requests={supportRequests} close={() => setSupportOpen(false)} saved={async () => { await refreshDemoOrders(); showToast("Tu mensaje fue enviado"); }} />}
       {surface === "admin" && adminDish && (
@@ -624,6 +659,7 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
           <LazyAdminDishDialog
             dish={adminDish === "new" ? null : adminDish}
             close={() => setAdminDish(null)}
+            confirm={askConfirm}
             saved={async () => {
               setAdminDish(null);
               await refreshDemoOrders();
@@ -745,6 +781,8 @@ type FamilyViewProps = {
   pushState: PushState;
   activatePush: () => Promise<void>;
   guardianName: string;
+  lastOrderForStudent: DemoOrder | null;
+  repeatLastOrder: (orderId: string) => Promise<void>;
 };
 
 function FamilyView({
@@ -774,7 +812,10 @@ function FamilyView({
   pushState,
   activatePush,
   guardianName,
+  lastOrderForStudent,
+  repeatLastOrder,
 }: FamilyViewProps) {
+  const [repeating, setRepeating] = useState(false);
   return (
     <div className="family-page page-content">
       <section className="intro-row">
@@ -825,6 +866,22 @@ function FamilyView({
           ))}
         </div>
       </section>
+
+      {lastOrderForStudent && (
+        <section className="repeat-order-card">
+          <span aria-hidden="true"><PipiroIcon name="meal" /></span>
+          <div>
+            <strong>{language === "es" ? "Repetir tu último pedido" : "Repeat your last order"}</strong>
+            <p>{lastOrderForStudent.dish}</p>
+          </div>
+          <button
+            disabled={repeating}
+            onClick={async () => { setRepeating(true); await repeatLastOrder(lastOrderForStudent.id); setRepeating(false); }}
+          >
+            {repeating ? (language === "es" ? "Agregando…" : "Adding…") : (language === "es" ? "Repetir" : "Repeat")}
+          </button>
+        </section>
+      )}
 
       <section className={`allergy-profile ${currentStudent.allergies.length ? "has-allergies" : ""}`}>
         <span aria-hidden="true"><PipiroIcon name={currentStudent.allergies.length ? "alert" : "check"} /></span>
@@ -1111,7 +1168,32 @@ function CartDialog({
   applyCredit: boolean;
   setApplyCredit: (value: boolean) => void;
 }) {
-  const [allergiesConfirmed, setAllergiesConfirmed] = useState(false);
+  const recipientsWithAllergies = useMemo(
+    () => [...new Set(cart.map((item) => item.studentId))]
+      .map((id) => students.find((candidate) => candidate.id === id))
+      .filter((recipient): recipient is Student => recipient != null && recipient.allergies.length > 0),
+    [cart, students],
+  );
+  const needsAllergyCheck = recipientsWithAllergies.length > 0;
+  const [allergiesConfirmed, setAllergiesConfirmed] = useState(() => {
+    if (!needsAllergyCheck || typeof window === "undefined") return false;
+    try {
+      const acknowledged = new Set<string>(JSON.parse(window.localStorage.getItem(ALLERGY_ACK_KEY) ?? "[]"));
+      return recipientsWithAllergies.every((recipient) => acknowledged.has(recipient.id));
+    } catch {
+      return false;
+    }
+  });
+  const confirmWithAllergyAck = () => {
+    if (needsAllergyCheck && allergiesConfirmed && typeof window !== "undefined") {
+      try {
+        const acknowledged = new Set<string>(JSON.parse(window.localStorage.getItem(ALLERGY_ACK_KEY) ?? "[]"));
+        for (const recipient of recipientsWithAllergies) acknowledged.add(recipient.id);
+        window.localStorage.setItem(ALLERGY_ACK_KEY, JSON.stringify([...acknowledged]));
+      } catch { /* localStorage no disponible — solo afecta la comodidad de no repetir el check, no la seguridad */ }
+    }
+    void confirm();
+  };
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={close}>
       <section className="cart-sheet" role="dialog" aria-modal="true" aria-labelledby="cart-title" onMouseDown={(event) => event.stopPropagation()}>
@@ -1160,13 +1242,19 @@ function CartDialog({
           />
           <small>{orderNotes.length}/300 · No reemplaza la información de alergias del perfil</small>
         </label>
+        <div className="cart-tax-breakdown">
+          <div><span>Subtotal</span><span>{money.format(total / 100)}</span></div>
+          <div><span>ISV (0%)</span><span>{money.format(0)}</span></div>
+        </div>
         <div className="cart-total"><span>Total</span><strong>{money.format(total / 100)}</strong></div>
         {creditBalanceCents > 0 && <label className="credit-option"><input type="checkbox" checked={applyCredit} onChange={(event) => setApplyCredit(event.target.checked)} /><span><strong>Usar saldo Pipiro</strong><small>Disponible: {money.format(creditBalanceCents / 100)} · se aplicará primero al total</small></span></label>}
-        <label className="allergy-confirmation">
-          <input type="checkbox" checked={allergiesConfirmed} onChange={(event) => setAllergiesConfirmed(event.target.checked)} />
-          <span>Confirmo que revisé las alergias e instrucciones de este destinatario.</span>
-        </label>
-        <button className="confirm-button" disabled={!allergiesConfirmed || submitting} onClick={() => void confirm()}>
+        {needsAllergyCheck && (
+          <label className="allergy-confirmation">
+            <input type="checkbox" checked={allergiesConfirmed} onChange={(event) => setAllergiesConfirmed(event.target.checked)} />
+            <span>Confirmo que revisé las alergias e instrucciones de este destinatario.</span>
+          </label>
+        )}
+        <button className="confirm-button" disabled={(needsAllergyCheck && !allergiesConfirmed) || submitting} onClick={confirmWithAllergyAck}>
           {submitting ? "Creando pedido…" : t.confirm} <span>→</span>
         </button>
       </section>
@@ -1194,45 +1282,6 @@ function ConfirmationDialog({ students, selectedDateLabel, order, onApproved, cl
   );
 }
 
-function ReceiptUploader({ orderId, paymentId, batch = false, onUploaded, compact = false }: { orderId?: string; paymentId?: string; batch?: boolean; onUploaded: () => Promise<void>; compact?: boolean }) {
-  const [file, setFile] = useState<File | null>(null);
-  const [bankReference, setBankReference] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async () => {
-    if (!file) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const form = new FormData();
-      form.set("receipt", file);
-      form.set("bankReference", bankReference);
-      const targetId = paymentId ?? orderId;
-      if (!targetId) throw new Error("Pago no encontrado");
-      const response = await fetch(batch ? `/api/demo/payment-batches/${targetId}/receipt` : `/api/demo/payments/${targetId}/receipt`, { method: "POST", body: form });
-      const payload = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "No se pudo enviar el comprobante");
-      setDone(true);
-      await onUploaded();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "No se pudo enviar el comprobante");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (done) return <div className="receipt-uploaded">✓ Comprobante recibido para revisión</div>;
-  return (
-    <div className={`receipt-uploader ${compact ? "compact" : ""}`}>
-      <label><span>Número de operación del banco <small>(opcional)</small></span><input value={bankReference} onChange={(event) => setBankReference(event.target.value)} maxLength={80} placeholder="Ej.: 84729103" /></label>
-      <label className="receipt-file"><span>{file ? file.name : "Imagen o captura del comprobante"}</span><input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <button disabled={!file || busy} onClick={() => void submit()}>{busy ? "Enviando…" : "Enviar comprobante"}</button>
-    </div>
-  );
-}
 
 const gradeOptions = ["Nursery", "Prekinder", "Kinder", "1°", "2°", "3°", "4°", "5°", "6°", "7°", "8°", "9°", "10°", "11°", "12°"];
 const sectionOptions = ["A", "B", "C", "D", "E"];
@@ -1242,11 +1291,13 @@ function ProfileDialog({
   close,
   saved,
   removed,
+  confirm,
 }: {
   student: Student | null;
   close: () => void;
   saved: () => Promise<void>;
   removed: () => Promise<void>;
+  confirm: (message: string, options?: { confirmLabel?: string; cancelLabel?: string; danger?: boolean }) => Promise<boolean>;
 }) {
   const [firstName, setFirstName] = useState(student?.firstName ?? "");
   const [lastName, setLastName] = useState(student?.lastName ?? "");
@@ -1286,7 +1337,7 @@ function ProfileDialog({
   };
 
   const remove = async () => {
-    if (!student || !window.confirm(`¿Desactivar el perfil de ${student.name}?`)) return;
+    if (!student || !(await confirm(`¿Desactivar el perfil de ${student.name}?`, { confirmLabel: "Desactivar", danger: true }))) return;
     setBusy(true);
     try {
       const response = await fetch(`/api/demo/students/${student.id}`, { method: "DELETE" });
@@ -1374,6 +1425,31 @@ function AccountDialog({ user, close }: { user: AuthenticatedUser; close: () => 
 
   useEffect(() => { const timer = window.setTimeout(() => void load(), 0); return () => window.clearTimeout(timer); }, [load]);
 
+  const [prefs, setPrefs] = useState<NotificationPrefs | null>(null);
+  const [prefsSaving, setPrefsSaving] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/demo/notifications/preferences", { headers: { Accept: "application/json" }, signal: controller.signal })
+      .then((response) => response.ok ? response.json() as Promise<{ preferences: NotificationPrefs }> : null)
+      .then((payload) => { if (payload) setPrefs(payload.preferences); }).catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+
+  const togglePref = async (key: keyof NotificationPrefs) => {
+    if (!prefs) return;
+    const next = { ...prefs, [key]: !prefs[key] };
+    setPrefs(next);
+    setPrefsSaving(true);
+    try {
+      await fetch("/api/demo/notifications/preferences", {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
+      });
+    } finally {
+      setPrefsSaving(false);
+    }
+  };
+
   const revoke = async (id: string) => {
     setBusyId(id);
     setError(null);
@@ -1399,6 +1475,19 @@ function AccountDialog({ user, close }: { user: AuthenticatedUser; close: () => 
           <strong>{user.display_name}</strong>
           <span>{user.email}</span>
         </div>
+        <h3>Notificaciones</h3>
+        <p className="account-help">Los avisos de pago siempre te llegan. Para el resto, elige si también quieres correo o notificación push.</p>
+        {prefs && (
+          <div className="notification-prefs-grid">
+            <span /><strong>Correo</strong><strong>Push</strong>
+            <span>Entrega confirmada</span>
+            <input type="checkbox" checked={prefs.deliveryEmail} disabled={prefsSaving} onChange={() => void togglePref("deliveryEmail")} aria-label="Correo cuando se confirma la entrega" />
+            <input type="checkbox" checked={prefs.deliveryPush} disabled={prefsSaving} onChange={() => void togglePref("deliveryPush")} aria-label="Push cuando se confirma la entrega" />
+            <span>Respuestas de soporte</span>
+            <input type="checkbox" checked={prefs.supportEmail} disabled={prefsSaving} onChange={() => void togglePref("supportEmail")} aria-label="Correo cuando soporte responde" />
+            <input type="checkbox" checked={prefs.supportPush} disabled={prefsSaving} onChange={() => void togglePref("supportPush")} aria-label="Push cuando soporte responde" />
+          </div>
+        )}
         <h3>Sesiones activas</h3>
         <p className="account-help">Si no reconoces un dispositivo, ciérralo aquí.</p>
         {error && <p className="form-error" role="alert">{error}</p>}
@@ -1425,21 +1514,26 @@ function AccountDialog({ user, close }: { user: AuthenticatedUser; close: () => 
   );
 }
 
-function OrderHistoryDialog({ orders, issues, close, refreshed }: { orders: DemoOrder[]; issues: PaymentIssue[]; close: () => void; refreshed: () => Promise<void> }) {
+function OrderHistoryDialog({ orders, issues, close, refreshed, confirm, showToast }: {
+  orders: DemoOrder[]; issues: PaymentIssue[]; close: () => void; refreshed: () => Promise<void>;
+  confirm: (message: string, options?: { confirmLabel?: string; cancelLabel?: string; danger?: boolean }) => Promise<boolean>;
+  showToast: (message: string) => void;
+}) {
   const orderStatus: Record<string, string> = {
-    submitted: "Esperando transferencia", confirmed: "Confirmado", preparing: "En preparación",
+    confirmed: "Confirmado", preparing: "En preparación",
     ready: "Listo", packed: "Empacado", out_for_delivery: "En entrega", delivered: "Entregado", cancelled: "Cancelado",
   };
   const cancelOrder = async (order: DemoOrder) => {
-    if (!window.confirm(`¿Cancelar ${order.order_number}? Si ya fue pagado, Administración revisará el crédito correspondiente.`)) return;
+    if (!(await confirm(`¿Cancelar ${order.order_number}? Si ya fue pagado, se reembolsará a tu tarjeta automáticamente, o por Administración si ya es tarde para eso.`, { confirmLabel: "Cancelar pedido", cancelLabel: "No, mantener", danger: true }))) return;
     const response = await fetch(`/api/demo/orders/${order.id}/cancel`, { method: "POST" });
-    const payload = await response.json() as { error?: string };
-    if (!response.ok) { window.alert(payload.error ?? "No se pudo cancelar"); return; }
+    const payload = await response.json() as { error?: string; refunded?: boolean; creditPendingCents?: number };
+    if (!response.ok) { showToast(payload.error ?? "No se pudo cancelar"); return; }
+    showToast(payload.refunded ? "Pedido cancelado y reembolsado a tu tarjeta" : payload.creditPendingCents ? "Pedido cancelado — Administración procesará tu reembolso" : "Pedido cancelado");
     await refreshed();
   };
   const answerIssue = async (issueId: string, choice: "refund" | "pay_difference") => {
     const response = await fetch(`/api/demo/payment-issues/${issueId}/choice`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ choice }) });
-    if (!response.ok) { window.alert("No se pudo guardar tu respuesta"); return; }
+    if (!response.ok) { showToast("No se pudo guardar tu respuesta"); return; }
     await refreshed();
   };
   return (
@@ -1452,10 +1546,6 @@ function OrderHistoryDialog({ orders, issues, close, refreshed }: { orders: Demo
             <article key={order.id}>
               <div className="history-order-summary"><strong>{order.order_number}</strong><span>{order.student_name} · {order.service_date} · {order.delivery_time}</span><small>{order.dish}</small></div>
               <div className="history-order-meta"><b>{money.format(order.total_cents / 100)}</b><em className={`status-${order.status}`}>{order.status === "submitted" && order.payment_method === "card" ? (order.payment_status === "rejected" ? "Pago rechazado" : "Pago pendiente") : orderStatus[order.status] ?? order.status}</em></div>
-              {order.status !== "cancelled" && order.payment_method.includes("transfer") && ((order.payment_status === "pending" && !order.receipt_object_key) || order.payment_status === "rejected") &&
-                (!order.payment_batch_id || orders.findIndex((candidate) => candidate.payment_batch_id === order.payment_batch_id && candidate.status !== "cancelled") === index) && (
-                <ReceiptUploader orderId={order.id} paymentId={order.payment_batch_id ?? undefined} batch={Boolean(order.payment_batch_id)} compact onUploaded={refreshed} />
-              )}
               {order.status !== "cancelled" && order.payment_method === "card" && order.payment_batch_id && (order.payment_status === "pending" || order.payment_status === "rejected") &&
                 orders.findIndex((candidate) => candidate.payment_batch_id === order.payment_batch_id && candidate.status !== "cancelled") === index && (
                 <CardPaymentForm
@@ -1468,7 +1558,7 @@ function OrderHistoryDialog({ orders, issues, close, refreshed }: { orders: Demo
               {order.status === "delivered" && Boolean(order.has_delivery_photo) && (
                 <a className="history-delivery-photo" href={`/api/demo/orders/${order.id}/delivery-photo`} target="_blank" rel="noreferrer">Ver foto de entrega</a>
               )}
-              {["submitted", "confirmed"].includes(order.status) && <button className="history-cancel" onClick={() => void cancelOrder(order)}>Cancelar pedido</button>}
+              {!["cancelled", "delivered"].includes(order.status) && <button className="history-cancel" onClick={() => void cancelOrder(order)}>Cancelar pedido</button>}
             </article>
           ))}
           {!orders.length && <div className="empty-transfer">Todavía no hay pedidos guardados.</div>}
@@ -1480,7 +1570,8 @@ function OrderHistoryDialog({ orders, issues, close, refreshed }: { orders: Demo
 
 function NotificationCenter({ notifications, close, openOrders, openSupport }: { notifications: AppNotification[]; close: () => void; openOrders: () => void; openSupport: () => void }) {
   const copy: Record<string, { title: string; message: string; action: "orders" | "support" }> = {
-    payment_approved: { title: "Pago confirmado", message: "Tu transferencia fue aprobada y el pedido ya pasó a cocina.", action: "orders" },
+    payment_approved: { title: "Pago confirmado", message: "Tu pago fue aprobado y el pedido ya pasó a cocina.", action: "orders" },
+    payment_refunded: { title: "Reembolsamos tu pago", message: "Cancelaste un pedido ya pagado. El reembolso fue enviado a tu tarjeta.", action: "orders" },
     payment_amount_mismatch: { title: "Revisa el monto transferido", message: "Encontramos una diferencia en el comprobante. Revisa tu pedido para indicar cómo deseas continuar.", action: "orders" },
     payment_receipt_requested: { title: "Comprobante requerido", message: "Necesitamos el comprobante de transferencia para confirmar tu pedido y enviarlo a cocina.", action: "orders" },
     payment_receipt_reminder: { title: "Tu pedido sigue pendiente", message: "Aún no recibimos el comprobante. Envíalo antes del cierre para que el pedido pueda procesarse.", action: "orders" },

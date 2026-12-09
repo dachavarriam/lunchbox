@@ -146,6 +146,20 @@ function requiredText(value: unknown, max: number): string | null {
   return normalized && normalized.length <= max ? normalized : null;
 }
 
+/** Mirrors worker/index.ts's notification-preference default: missing/invalid prefs means
+ *  "everything on", so existing guardians keep today's behavior until they opt out. */
+async function supportResponseChannels(env: Env, userId: string): Promise<{ email: boolean; push: boolean }> {
+  const row = await env.DB.prepare("SELECT notification_prefs_json FROM app_users WHERE id = ? LIMIT 1")
+    .bind(userId).first<{ notification_prefs_json: string | null }>();
+  if (!row?.notification_prefs_json) return { email: true, push: true };
+  try {
+    const prefs = JSON.parse(row.notification_prefs_json) as Partial<{ supportEmail: boolean; supportPush: boolean }>;
+    return { email: prefs.supportEmail !== false, push: prefs.supportPush !== false };
+  } catch {
+    return { email: true, push: true };
+  }
+}
+
 function optionalText(value: unknown, max: number): string | null {
   if (typeof value !== "string") return "";
   const normalized = value.trim();
@@ -307,6 +321,70 @@ async function writeDish(env: Env, actorUserId: string, dishId: string, input: C
   await env.DB.batch(statements);
 }
 
+/** Aggregates active order_items by dish for one service day, so Admin knows exactly how much
+ *  of each dish to prepare — independent of the per-order views KDS and the order list already show. */
+async function loadPrepSummary(env: Env, requestedDate: string | null): Promise<Record<string, unknown>> {
+  const availableDates = await env.DB.prepare(
+    `SELECT DISTINCT md.service_date AS date
+     FROM orders o JOIN menu_days md ON md.id = o.menu_day_id
+     WHERE o.status != 'cancelled' AND md.service_date >= date('now', '-6 hours')
+     ORDER BY md.service_date LIMIT 14`,
+  ).all<{ date: string }>();
+  const dates = availableDates.results.map((row) => row.date);
+  const date = requestedDate && dates.includes(requestedDate) ? requestedDate : (dates[0] ?? null);
+  if (!date) return { date: null, availableDates: dates, windows: [] };
+
+  const [windows, rows] = await Promise.all([
+    env.DB.prepare(
+      `SELECT sw.service_type, sw.label_es, sw.delivery_time, COUNT(DISTINCT o.id) AS total_orders
+       FROM orders o
+       JOIN menu_days md ON md.id = o.menu_day_id
+       JOIN service_windows sw ON sw.id = md.service_window_id
+       WHERE md.service_date = ? AND o.status != 'cancelled'
+       GROUP BY sw.service_type, sw.label_es, sw.delivery_time
+       ORDER BY sw.delivery_time`,
+    ).bind(date).all<{ service_type: string; label_es: string; delivery_time: string; total_orders: number }>(),
+    env.DB.prepare(
+      `SELECT sw.service_type, oi.dish_id, oi.dish_name_snapshot AS dish_name,
+              COALESCE(oi.options_snapshot_json, '{}') AS options_json,
+              (SELECT GROUP_CONCAT(opt.name_es, ', ') FROM json_each(oi.options_snapshot_json) selected
+                 JOIN dish_options opt ON opt.id = selected.value) AS options_label,
+              SUM(oi.quantity) AS total_quantity,
+              COUNT(DISTINCT o.id) AS order_count,
+              GROUP_CONCAT(CASE WHEN TRIM(COALESCE(oi.item_notes, '')) <> '' THEN TRIM(oi.item_notes) END, '|||') AS notes
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       JOIN menu_days md ON md.id = o.menu_day_id
+       JOIN service_windows sw ON sw.id = md.service_window_id
+       WHERE md.service_date = ? AND o.status != 'cancelled'
+       GROUP BY sw.service_type, oi.dish_id, options_json
+       ORDER BY sw.service_type, dish_name`,
+    ).bind(date).all<{
+      service_type: string; dish_id: string; dish_name: string; options_label: string | null;
+      total_quantity: number; order_count: number; notes: string | null;
+    }>(),
+  ]);
+
+  return {
+    date,
+    availableDates: dates,
+    windows: windows.results.map((window) => ({
+      serviceType: window.service_type,
+      label: window.label_es,
+      deliveryTime: window.delivery_time,
+      totalOrders: window.total_orders,
+      rows: rows.results.filter((row) => row.service_type === window.service_type).map((row) => ({
+        dishId: row.dish_id,
+        dishName: row.dish_name,
+        optionsLabel: row.options_label,
+        totalQuantity: row.total_quantity,
+        orderCount: row.order_count,
+        notes: row.notes ? [...new Set(row.notes.split("|||"))] : [],
+      })),
+    })),
+  };
+}
+
 export async function handleCmsApi(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (!url.pathname.startsWith("/api/demo/admin/")) return null;
   if (env.DEMO_MODE !== "true") return cmsJson({ error: "Demo mode disabled" }, { status: 404 });
@@ -329,6 +407,12 @@ export async function handleCmsApi(request: Request, env: Env, url: URL): Promis
       return cmsJson({ error: "Rango de fechas inválido" }, { status: 400 });
     }
     return cmsJson(await loadAdminAnalytics(env, start, end));
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/demo/admin/prep-summary") {
+    const requestedDate = url.searchParams.get("date");
+    if (requestedDate && !validDate(requestedDate)) return cmsJson({ error: "Fecha inválida" }, { status: 400 });
+    return cmsJson(await loadPrepSummary(env, requestedDate));
   }
 
   const receiptMatch = url.pathname.match(/^\/api\/demo\/admin\/payments\/([^/]+)\/receipt$/);
@@ -747,14 +831,21 @@ export async function handleCmsApi(request: Request, env: Env, url: URL): Promis
       env.DB.prepare("INSERT INTO audit_log (id, actor_user_id, action, entity_type, entity_id, metadata_json) VALUES (?, ?, 'support.updated', 'support_request', ?, ?)")
         .bind(crypto.randomUUID(), actorUserId, support.id, JSON.stringify({ status: body.status })),
     ];
-    if (adminNote && adminNote !== support.admin_note) statements.push(
-      env.DB.prepare("INSERT INTO notifications (id, user_id, order_id, channel, template_key) VALUES (?, ?, ?, 'in_app', 'support_response')")
-        .bind(crypto.randomUUID(), support.user_id, support.order_id),
-      env.DB.prepare("INSERT INTO notification_outbox (id, user_id, order_id, recipient_email, channel, template_key, payload_json) VALUES (?, ?, ?, ?, 'email', 'support_response', ?)")
-        .bind(crypto.randomUUID(), support.user_id, support.order_id, support.email, JSON.stringify({ supportRequestId: support.id })),
-      env.DB.prepare("INSERT INTO notification_outbox (id, user_id, order_id, channel, template_key, payload_json) VALUES (?, ?, ?, 'push', 'support_response', ?)")
-        .bind(crypto.randomUUID(), support.user_id, support.order_id, JSON.stringify({ supportRequestId: support.id })),
-    );
+    if (adminNote && adminNote !== support.admin_note) {
+      statements.push(
+        env.DB.prepare("INSERT INTO notifications (id, user_id, order_id, channel, template_key) VALUES (?, ?, ?, 'in_app', 'support_response')")
+          .bind(crypto.randomUUID(), support.user_id, support.order_id),
+      );
+      const channels = await supportResponseChannels(env, support.user_id);
+      if (channels.email) statements.push(
+        env.DB.prepare("INSERT INTO notification_outbox (id, user_id, order_id, recipient_email, channel, template_key, payload_json) VALUES (?, ?, ?, ?, 'email', 'support_response', ?)")
+          .bind(crypto.randomUUID(), support.user_id, support.order_id, support.email, JSON.stringify({ supportRequestId: support.id })),
+      );
+      if (channels.push) statements.push(
+        env.DB.prepare("INSERT INTO notification_outbox (id, user_id, order_id, channel, template_key, payload_json) VALUES (?, ?, ?, 'push', 'support_response', ?)")
+          .bind(crypto.randomUUID(), support.user_id, support.order_id, JSON.stringify({ supportRequestId: support.id })),
+      );
+    }
     await env.DB.batch(statements);
     return cmsJson({ ok: true, status: body.status });
   }
