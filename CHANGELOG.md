@@ -4,6 +4,45 @@ Registro de trabajo de seguridad/privacidad (rama `security-upgrades`) y de las 
 
 ## [Unreleased]
 
+### 2026-12-09 — el toast "Agregado" tapaba el botón flotante de "Ver pedido"
+
+- **fix(ux):** `.toast` y `.floating-cart` quedaban casi a la misma altura (`bottom: 25px` vs `22px`), así que cada vez que se agregaba un platillo el aviso "Agregado: …" aparecía encima del botón flotante del carrito, tapando el conteo y el total. Ahora, solo cuando el carrito flotante está presente en la página (`body:has(.floating-cart)`), el toast sube lo suficiente para no superponerse — en escritorio y en el nav móvil con barra inferior. En Admin/Cocina, donde no existe carrito flotante, el toast no cambió de posición.
+  Archivos: `app/globals.css`.
+  Verificado en vivo (viewport móvil 375×812): se agregó un platillo y el toast quedó claramente arriba del botón "Ver pedido", sin tapar el conteo ni el total.
+
+### 2026-12-06 — pago con tarjeta en producción, cancelación/reembolso real, y limpieza de UX pendiente
+
+Cierre de la integración de Cybersource/BAC (semanas de 404 en `/pts/v2/payments`) y respuesta al repaso completo de flujo/UX pedido tras eso.
+
+- **fix(pagos):** la causa raíz de los 404 era el header `Accept` — Cybersource exige `application/hal+json` en `/pts/v2/payments` y `/pts/v2/payments/{id}/refunds`, y el código mandaba `application/json` para todo. Se encontró instalando el SDK oficial de Cybersource e interceptando su request real con axios, y se confirmó contra el Swagger oficial fusionado. `cybersourceRequest` ahora recibe el `Accept` correcto por endpoint.
+  Verificado con una transacción real en producción: `201 AUTHORIZED`.
+  Archivos: `worker/cybersource.ts`.
+- **feat(pagos):** Unified Checkout ya no pide dirección de facturación (`captureMandate: { billingType: "NONE", requestEmail: false, requestPhone: false, requestShipping: false }`) — Pipiro solo necesita los datos de la tarjeta, no una dirección que nunca se usa.
+  Archivos: `worker/cybersource.ts`.
+- **feat(pagos):** Turnstile en el formulario de pago con tarjeta, y rate limit adicional por IP (3× el límite por usuario) en `payment-batches`, `capture-context` y `card_charge` — el límite por usuario no frena tarjetas robadas probadas desde la misma conexión con cuentas distintas.
+  Archivos: `worker/index.ts`, `app/card-payment-form.tsx`, `app/use-turnstile.ts` (reutilizado de login).
+- **feat(cancelación):** reescritura completa de la política. Antes: cancelar quedaba bloqueado después del corte. Ahora: **cancelar siempre es posible**; solo cambia cómo se reembolsa — automático a la tarjeta vía `refundPayment` (nueva función, usa `/pts/v2/payments/{id}/refunds`) si es antes del corte, o manual por Administración (abre un `support_request` y queda auditado como `order.refund_manual_required`) si ya es tarde o el pedido está en preparación.
+  Archivos: `worker/cybersource.ts` (`refundPayment`), `worker/index.ts` (`POST /api/demo/orders/:id/cancel`), `worker/email.ts` (plantilla `payment_refunded`).
+- **feat(ux):** checkbox de alergias con menos fricción — se oculta si el estudiante no tiene alergias registradas, y si ya se confirmó una vez queda pre-marcado (`localStorage`, `pipiro:allergy-ack:v1`) en vez de repetir la fricción en cada pedido.
+- **feat(ux):** "Repetir pedido" — repite el último pedido de un estudiante (mismos platillos, opciones y notas) desde su historial.
+- **fix(ux):** se reemplazaron todos los `window.confirm`/`window.alert` restantes por diálogos propios de Pipiro (`useConfirmDialog`), incluyendo cancelar pedido, desactivar platillo y eliminar perfil.
+- **chore:** se quitó de producción la UI de transferencia bancaria (conciliación manual, subir comprobante) ahora que la tarjeta es el método real; el código se archivó primero en la rama `archive/bank-transfer-ui` por si se retoma.
+  Archivos: `app/admin-view.tsx`, `app/prototype-app.tsx` (se quitó `ReceiptUploader`).
+- **feat(ux):** línea de Subtotal/ISV (0% por ahora) en el resumen del carrito, para no tener que agregarla después como un cambio visible cuando sí se cobre impuesto.
+- `pnpm test` (18 pruebas), `tsc --noEmit` y build sin errores nuevos.
+
+### 2026-12-08 — tipografía más legible, preferencias de notificación y panel de preparación diaria
+
+- **fix(a11y):** 185 reglas de `font-size` en `app/globals.css` estaban entre 7px y 11px — por debajo del mínimo de 11pt que recomienda Apple HIG para cualquier texto legible. Se subieron a 11-13px, salvo 4 insignias circulares de un solo número/ícono (conteo del carrito, flujo de entrega, columna de KDS) donde el tamaño diminuto es intencional.
+  Archivos: `app/globals.css`.
+- **feat(notificaciones):** preferencias por categoría × canal en "Mi cuenta" — el guardián elige si "Entrega confirmada" y "Respuestas de soporte" le llegan también por correo y/o push (los avisos de pago siempre llegan, no son opcionales). Nuevo `app_users.notification_prefs_json`; `NULL`/ausente significa "todo activado", así que las cuentas existentes no cambian de comportamiento hasta que alguien decida apagar algo.
+  Archivos: `migrations/0024_notification_preferences.sql`, `worker/index.ts` (`GET`/`PUT /api/demo/notifications/preferences`, gating en `order_delivered`), `worker/cms.ts` (gating en `support_response`), `app/prototype-app.tsx`, `app/pipiro-shared.tsx`.
+  Verificado en vivo: se desmarcó "Push" de entrega, se confirmó el `PUT` y que quedó guardado en D1.
+- **feat(admin):** panel "Qué preparar" en Resumen — agrega `order_items` por platillo (y opciones) para el día de entrega que elija Administración, agrupado por Desayuno/Almuerzo, con cantidad total, número de pedidos y las notas de personalización. Antes había que leer pedido por pedido para saber cuánto comprar/cocinar de cada cosa.
+  Archivos: `worker/cms.ts` (`GET /api/demo/admin/prep-summary`), `app/admin-view.tsx`.
+  Verificado en vivo con un pedido de prueba para el día siguiente: agregó bien las cantidades y mostró la nota de cambio ("sin cebolla").
+- `pnpm test` (18 pruebas), `tsc --noEmit` y build sin errores nuevos.
+
 ### 2026-11-30 — platillos sin foto: fondo neutro en vez de color arbitrario
 
 - **fix(ux):** las tarjetas de platillo (cuadrícula "Elige tu almuerzo" y el modal de detalle) aplicaban un degradado de color (sunset/avocado/terracotta/etc.) a **todo** platillo, con o sin foto — cuando sí había foto el color quedaba oculto detrás, pero cuando no, se veía un bloque de color sin ningún propósito. Ahora el degradado solo aplica si hay foto; sin foto se usa un fondo crema plano (`#f8f3ec`) con el ícono de cubiertos en gris (`var(--muted)`), sin etiquetas. Verificado visualmente en local con las dos variantes (con/sin foto) una junto a otra.

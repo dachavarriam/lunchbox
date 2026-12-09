@@ -1,26 +1,28 @@
 # Pipiro by Solo México
 
-PWA para validar pedidos escolares de Solo México en la Escuela Internacional Sampedrana (EIS). La demostración actual no procesa pagos; el piloto incorporará primero pagos por transferencia.
+PWA para pedidos escolares de Solo México en la Escuela Internacional Sampedrana (EIS). Procesa pagos reales con tarjeta (Cybersource/Visa Acceptance vía BAC Credomatic); la transferencia bancaria se probó durante el piloto y ya no está en producción (código archivado en la rama `archive/bank-transfer-ui`).
 
 ## Qué incluye
 
-- Cliente en `/`: perfiles editables, alergias, almuerzos por fecha, menú, carrito recuperable, historial y pedido persistente.
-- Administración en `/admin`: catálogo bilingüe, precios, opciones obligatorias, imágenes en R2, importación CSV, calendario, cupos, ventanas de pedido y conciliación de transferencias.
-- KDS de cocina en `/cocina`: recibe órdenes aprobadas y persiste sus cambios de preparación y empaque.
+- Cliente en `/`: perfiles editables, alergias, almuerzos por fecha, menú, carrito recuperable, repetir pedido anterior, historial, pago con tarjeta y preferencias de notificación (correo/push) en "Mi cuenta".
+- Administración en `/admin`: catálogo bilingüe, precios, opciones obligatorias, imágenes en R2, importación CSV, calendario, cupos, ventanas de pedido, cuentas bancarias de respaldo, crédito de cliente, accesos de personal, evidencia de entregas, bitácora de actividad, panel "Qué preparar" (cantidades por platillo y día) y mensajes de soporte.
+- KDS de cocina en `/cocina`: recibe órdenes aprobadas, persiste cambios de preparación/empaque, y Entrega exige foto antes de confirmar.
 - EIS fija, sin selector de escuela durante el piloto.
 - Solo almuerzos: entrega demo a las 11:30 a. m., mínimo un día de anticipación y cierre a las 11:59 p. m. del día anterior.
+- Cancelación siempre disponible; reembolso automático a la tarjeta antes del corte, manual (vía soporte) después o si el pedido ya está en preparación.
 - 8 platillos permanentes configurables, bebidas separadas y especialidades publicables por fecha.
-- D1 `solomexico` con migraciones versionadas y R2 `solomexico` mediante bindings.
+- D1 `solomexico` con migraciones versionadas y R2 `solomexico` (catálogo) + `pipiro` (comprobantes y fotos de entrega, privado) mediante bindings.
+- Turnstile (Cloudflare) en login y en el formulario de pago con tarjeta.
 - Diseño adaptable a teléfono, tablet y escritorio.
 - Español de Honduras e inglés de Estados Unidos.
 - Manifest y service worker para instalación como PWA.
-- Datos de personas completamente ficticios y flujo demo de transferencia con comprobante privado; tarjeta aparece como próxima función y no procesa dinero.
+- Datos de personas completamente ficticios en el entorno de pruebas; en producción, datos reales de familias de EIS.
 
 ## Estado de seguridad
 
 El piloto usa sesiones de servidor y autorización por roles. Las familias solamente pueden consultar sus propios estudiantes, pedidos, pagos y créditos; Administración y KDS exigen roles internos. En producción las superficies se publican por separado en `pipiro.solomexicohn.com`, `admin-pipiro.solomexicohn.com` y `kds-pipiro.solomexicohn.com`. El modo sin login queda limitado a hosts privados de desarrollo y Tailscale.
 
-Los comprobantes de transferencia usan el binding R2 privado `PAYMENT_RECEIPTS`, conectado al bucket privado `pipiro` y separado del bucket público `solomexico` del catálogo. Los secretos nunca se guardan en el repositorio ni se exponen como variables públicas.
+Los comprobantes de pago y las fotos de evidencia de entrega usan el binding R2 privado `PAYMENT_RECEIPTS`, conectado al bucket privado `pipiro` y separado del bucket público `solomexico` del catálogo. Los secretos nunca se guardan en el repositorio ni se exponen como variables públicas.
 
 ## Ejecutar
 
