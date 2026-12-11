@@ -1,8 +1,8 @@
 # Guía funcional y técnica — Pipiro by Solo México
 
-**Estado:** documento vigente para revisión
+**Estado:** documento de planeación original (18 de agosto de 2026), con correcciones puntuales al 9 de diciembre de 2026 donde la implementación real ya se adelantó o se desvió del plan. Las secciones 4, 8 y 9, y las fases 8 y 10, fueron las que más cambiaron; el resto sigue siendo un buen mapa del rumbo aunque no todo esté construido todavía.
 
-**Fecha:** 18 de agosto de 2026
+**Fecha:** 18 de agosto de 2026 (correcciones: 9 de diciembre de 2026)
 
 **Piloto inicial:** Escuela Internacional Sampedrana (EIS)
 
@@ -17,7 +17,7 @@ Convertir la demostración visual actual en una plataforma piloto real para que 
 - administrar su perfil y los perfiles de sus hijos;
 - consultar el menú permitido para cada fecha y horario;
 - crear, modificar y cancelar pedidos conforme a las reglas vigentes;
-- pagar inicialmente por transferencia bancaria;
+- pagar con tarjeta (ya implementado, vía Cybersource) o, como alternativa, por transferencia bancaria;
 - recibir avisos en la aplicación, por correo y, cuando el dispositivo lo permita, mediante notificaciones push;
 - conocer el estado de preparación y entrega.
 
@@ -36,6 +36,8 @@ Pipiro debe convertirse en tres aplicaciones separadas, aunque compartan compone
 | Cocina/KDS y despacho | `kds-pipiro.solomexicohn.com` | Cocina, entrega y motorista | Dispositivo autorizado + cuenta individual/PIN |
 
 La API y la base de datos permanecerán del lado del servidor. El navegador nunca recibirá llaves de D1, R2, correo, cifrado ni futuros proveedores de pago.
+
+**Nota (diciembre 2026):** en la implementación real, los tres dominios no son tres aplicaciones separadas con bundles independientes como sugiere la tabla — son el mismo despliegue de Cloudflare Workers (un solo Worker, `lonchera-solo-mexico`, con un único código Next.js/vinext) atendiendo `pipiro.solomexicohn.com`, `admin-pipiro.solomexicohn.com` y `kds-pipiro.solomexicohn.com` como *custom domains* de la misma ruta en `wrangler.jsonc`. Qué pantalla y qué permisos aplican se decide por el origen (`APP_ORIGIN`/`ADMIN_ORIGIN`/`KDS_ORIGIN`) de cada solicitud, verificado en el servidor en cada endpoint y en cada ruta de página (`authorizeRequest`/`authorizeSurface` en `worker/auth.ts`). El efecto práctico — Admin y Cocina no exponen su código al cliente de familias, y cada rol solo puede llamar los endpoints de su superficie — se mantiene; solo cambió cómo se logró (un despliegue compartido con separación por rol y origen, en vez de tres bundles independientes).
 
 ```mermaid
 flowchart LR
@@ -89,43 +91,25 @@ Antes de activar correos reales hay que elegir:
 
 ## 4. Inicio de sesión y cuentas
 
-### Familias y maestros
+**Implementado (diciembre 2026):** no se usó Better Auth. El login es un sistema propio dentro del Worker (`worker/auth.ts`), compartido por las tres superficies:
 
-Se recomienda Better Auth alojado en el Worker con D1:
+- inicio con Google (Authorization Code + PKCE, `state` y `nonce` de un solo uso; el Worker verifica firma, emisor, audiencia, vencimiento, correo verificado y `nonce` del ID token);
+- inicio por correo con código de un solo uso (OTP, vigencia de 10 minutos, máximo 5 intentos);
+- sin passkeys todavía — quedó fuera de lo construido, no se descarta para después;
+- sin contraseña tradicional;
+- sesión guardada como token aleatorio (D1 solo conserva su hash), en cookie `HttpOnly`, `Secure`, `SameSite=Lax`;
+- Turnstile y límite de frecuencia por IP en el inicio de sesión y en la solicitud/verificación de códigos por correo;
+- reautenticación reciente (`requireFreshAuth`) exigida antes de acciones administrativas sensibles (otorgar roles, aprobar/cancelar pagos, cambiar cuenta bancaria) — como no hay contraseña que volver a pedir, "reciente" significa que el inicio de sesión mismo ocurrió en los últimos 30 minutos.
 
-- alta e inicio con Google;
-- alta e inicio por correo mediante código de un solo uso;
-- passkey opcional después de verificar la primera sesión;
-- sin contraseña tradicional durante el piloto;
-- sesiones revocables en cookie `HttpOnly`, `Secure` y `SameSite`;
-- Turnstile y límites de frecuencia en solicitud/verificación de códigos.
+Cada persona tiene una sola cuenta. El rol (`customer`, `admin`, `kitchen`, `delivery`) es un dato del usuario en la base, no depende del dominio por el que entra: lo mismo decide qué puede hacer un maestro que compra para sus hijos, un administrador o una persona de cocina.
 
-Los passkeys no tienen costo por autenticación, pero dependen del dominio. Deben configurarse directamente para `pipiro.solomexicohn.com` y probarse allí; cambiar después el dominio principal puede obligar a registrar passkeys nuevamente.
+### Administradores, cocina y entrega
 
-Cada persona tendrá una sola cuenta de cliente. Un maestro que compra para sí mismo o para sus hijos usa el mismo recorrido que cualquier cliente. Ser maestro no concede permisos administrativos.
+No se implementó Cloudflare Access para Admin ni PIN de seis dígitos para Cocina — ambos siguen pendientes si se quieren agregar como capa adicional. En su lugar, **administradores, cocina y entrega inician sesión exactamente igual que una familia** (Google o código por correo) desde `admin-pipiro.solomexicohn.com` / `kds-pipiro.solomexicohn.com`, y lo que determina qué ven y qué pueden hacer es el rol asignado a su cuenta en la base de datos. `authorizeSurface` bloquea la página si el origen no coincide con el rol, y `authorizeRequest` repite la comprobación en cada endpoint de API — nunca se confía solo en qué pantalla se muestra.
 
-### Administradores
+Pendiente, y vale la pena retomarlo antes de dar acceso real a personal de cocina/entrega sin correo propio: una forma de alta/gestión de esas cuentas desde Admin (hoy no hay una pantalla dedicada para crear o revocar cuentas de cocina) y, si el personal rota mucho, considerar PIN por dispositivo autorizado como capa adicional sobre el login existente, no como reemplazo.
 
-- acceso previo mediante Cloudflare Access;
-- identidad individual, idealmente de Google Workspace;
-- rol de aplicación comprobado también por la API;
-- passkey o MFA obligatorio;
-- inicialmente los administradores autorizados son `daniel@wembla.com` y `dachavarriam@gmail.com`, hasta migrarlos o agregar cuentas del dominio;
-- toda publicación, cambio de precio, conciliación de pago y cancelación debe quedar en auditoría.
-
-### Cocina y entrega
-
-Como el personal no tendrá correo, el piloto puede usar:
-
-- cuenta creada por un administrador;
-- nombre corto o identificador y PIN de seis dígitos;
-- PIN almacenado únicamente como hash resistente;
-- bloqueo temporal y alerta después de varios intentos fallidos;
-- sesión corta y cierre al terminar turno;
-- tablet o computadora previamente autorizada para el KDS;
-- permisos separados para cocina, empaque, entrega y supervisor.
-
-No se debe usar un único PIN compartido. Cada acción debe identificar a la persona que la realizó. Cloudflare Access puede proteger además el dispositivo o la red, pero no sustituye el usuario individual dentro de Pipiro.
+Los administradores autorizados en producción se gestionan por fila en `app_users`/roles; `daniel@wembla.com` y `dachavarriam@gmail.com` siguen siendo las cuentas admin iniciales. Falta: bitácora de auditoría dedicada para "quién otorgó qué rol y cuándo" (hoy se puede reconstruir desde los registros de la tabla, pero no hay una vista de auditoría en Admin).
 
 ## 5. Recorrido completo del cliente
 
@@ -250,9 +234,25 @@ Los nombres de archivo no deben ser la llave de relación; se utilizará un SKU 
 - reportes de ventas, producción, puntualidad y desperdicio;
 - historial de auditoría exportable.
 
-## 8. Pago por transferencia para el piloto
+**Implementado (diciembre 2026):** panel "Qué preparar" (`prep-summary`) — por fecha y ventana de servicio, agrupa las órdenes pagadas en lo que hay que cocinar: platillo, cantidad total, número de órdenes, opciones elegidas (resueltas a nombre legible, no solo el ID) y notas del cliente. Resuelve directamente el pendiente que tenía esta sección de "saber qué y cuánto preparar de cada cosa". Los reportes de ventas, puntualidad y desperdicio, y el historial de auditoría exportable, siguen sin construirse.
 
-El flujo propuesto es:
+## 8. Pagos: tarjeta (implementado) y transferencia
+
+**Implementado (diciembre 2026):** a diferencia del plan original, el pago con tarjeta ya no es "próximamente" — es el método principal en producción, junto con la transferencia bancaria como alternativa. El cliente elige uno de los dos al pagar.
+
+### Tarjeta (Cybersource / BAC Credomatic)
+
+- Se usa **Cybersource Unified Checkout**: el widget hospedado de Cybersource recibe el número de tarjeta y corre 3-D Secure dentro de su propio iframe — Pipiro nunca ve ni toca el número completo ni el CVV. Se eligió Unified Checkout sobre Flex Microform + Payer Authentication por simplicidad y porque reduce la superficie de PCI del lado de Pipiro.
+- El Worker pide un *capture context* (JWT de un solo uso) a Cybersource (`createCaptureContext`), el widget lo monta en el navegador y entrega un *transient token*; el Worker lo cobra como una sola operación autorización+captura (`chargeTransientToken`, venta directa, no autorización separada de captura).
+- Solo se habilitó entrada manual de tarjeta. Apple Pay, Google Pay y Click to Pay se probaron dentro de Unified Checkout y se revirtieron (no estaban listos para producción); quedan como posibilidad futura, no como plan activo.
+- El monto se recalcula siempre en el servidor a partir del carrito antes de crear el *capture context* — nunca se confía en un total que mande el cliente.
+- Reembolsos: `refundPayment` permite reembolso total o parcial desde Admin cuando se cancela una orden ya pagada con tarjeta; queda registrado y dispara una notificación (`payment_refunded`).
+- Protección adicional: Turnstile en el formulario de pago y límite de frecuencia por IP, para frenar tarjetas probadas en ráfaga (*card testing*).
+- Dirección de facturación: se quitó del formulario (simplificación de UX); si en algún momento se requiere AVS, habría que reintroducirla.
+
+### Transferencia bancaria (alternativa)
+
+El flujo para quien elige transferencia sigue siendo el original:
 
 1. Pipiro crea la orden como `pendiente_de_pago` y reserva capacidad por un tiempo limitado.
 2. Muestra banco, beneficiario, cuenta, monto exacto HNL, referencia Pipiro y vencimiento.
@@ -274,19 +274,15 @@ Falta definir antes de usarlo:
 
 El estado del pago debe ser independiente del estado del pedido. Por ejemplo, una orden puede estar `pagada` y a la vez `en_preparacion`.
 
-Cuando se agreguen tarjetas se utilizará un checkout alojado o campos tokenizados del proveedor. Pipiro no almacenará número completo de tarjeta ni CVV. La integración futura tendrá endpoints y webhooks idempotentes, pero se deja para después de validar la operación real.
-
-La interfaz puede mostrar desde ahora **Tarjeta de crédito o débito — Próximamente**, pero no debe crear una orden pagada ni enviar una comanda a cocina hasta recibir una confirmación auténtica del proveedor. Cuando se habilite, un webhook verificado marcará el pago como aprobado y la orden pasará directamente a Cocina sin conciliación manual.
+Con tarjeta, al no haber conciliación manual, la orden pasa a producción apenas Cybersource confirma el cargo — igual que describía el plan original para el webhook futuro, solo que ya es la ruta real, no la excepción.
 
 ## 9. Cocina, etiquetas y entrega
 
 ### KDS
 
-La pantalla de cocina debe mostrar órdenes pagadas/autorizadas por fecha y servicio, con alertas visuales y sonoras. Estados mínimos:
+La pantalla de cocina debe mostrar órdenes pagadas/autorizadas por fecha y servicio, con alertas visuales y sonoras.
 
-`nueva` → `aceptada` → `en_preparacion` → `lista` → `empacada` → `despachada` → `entregada`
-
-También debe permitir `incidencia` y `cancelada`, con motivo y autorización correspondiente.
+**Implementado (diciembre 2026):** los estados reales en producción son `submitted` → `preparing` → `ready` → `packed` → `delivered`, más `cancelled`, registrados en `order_status_events`. Es una cadena más corta que la de 7 pasos del plan original: no hay un estado `despachada` separado de `entregada` — de `packed` se pasa directo a `delivered`, ya sea con la entrega masiva de fin de servicio (`deliver-all`, que usa las preferencias de notificación de cada acudiente) o confirmando una entrega puntual con foto como evidencia. `incidencia` tampoco existe como estado propio; una incidencia hoy se maneja por la mesa de soporte (sección "Ayuda") vinculada opcionalmente a la orden, no como un estado de la comanda.
 
 Para el piloto puede refrescar de manera confiable cada pocos segundos. Cuando el volumen lo justifique se puede añadir actualización en tiempo real con Durable Objects/WebSockets; la base de datos sigue siendo la fuente oficial.
 
@@ -338,6 +334,8 @@ Eventos recomendados:
 - cambio importante de calendario.
 
 Los eventos se enviarán a una cola para reintentos y deduplicación. Una falla de correo o push no debe deshacer una orden. Las notificaciones de pantalla bloqueada y los asuntos de correo no deben revelar alergias ni datos innecesarios del menor.
+
+**Implementado (diciembre 2026):** cada acudiente puede apagar email/push por separado para "entrega confirmada" y "respuesta de soporte" desde Mi cuenta (`notification_prefs_json` en `app_users`, migración 0024). Las notificaciones de pago (aprobado, rechazado, reembolso) y el aviso interno a Admin de "nueva solicitud de soporte" quedan siempre activos — no son opcionales, igual que ya proponía este plan para los eventos críticos. El canal `in_app` nunca se apaga; solo email y push son opcionales.
 
 ## 11. Modelo de datos mínimo
 
@@ -496,18 +494,17 @@ Cada etapa debe terminar con una demostración navegable y pruebas de aceptació
 
 **Demostración:** fallar deliberadamente un canal sin perder la orden ni bloquear los demás.
 
-### Fase 8 — Login y autorización para el piloto
+### Fase 8 — Login y autorización para el piloto (mayormente implementada, diciembre 2026)
 
-- activar Google, correo OTP y passkeys para clientes;
-- reemplazar el actor demo por la identidad de la sesión;
-- proteger Admin con Cloudflare Access y roles de aplicación;
-- implementar cuentas individuales/PIN y dispositivo autorizado para KDS;
-- probar acceso indebido entre clientes, roles y aplicaciones;
-- revocación de sesiones, límites de intentos y recuperación.
+- Google y correo OTP activos para las tres superficies; passkeys sigue sin construirse;
+- el actor demo ya no se usa en producción: `DEMO_MODE` solo aplica a hosts privados de desarrollo (localhost, IP privada, rango Tailscale) — en `pipiro.solomexicohn.com` y los otros dos dominios siempre se exige sesión real;
+- Admin se protege por rol de aplicación verificado en el servidor, no por Cloudflare Access (ver sección 4 actualizada);
+- Cocina/KDS usa el mismo login que cliente/Admin con rol asignado, no cuentas individuales/PIN — sigue pendiente si se quiere esa capa adicional;
+- revocación de sesiones y reautenticación reciente para acciones sensibles: implementadas; límites de intentos: implementados en login y OTP.
 
 **Demostración:** cada usuario solo ve sus datos y un cliente no puede llamar endpoints internos.
 
-El login puede implementarse en esta etapa porque las funcionalidades anteriores utilizan desde el inicio identificadores de usuario y comprobaciones de propiedad. No se permite publicar el piloto real ni cargar datos de menores antes de completar esta fase.
+Lo que falta de esta fase (cuentas de cocina sin correo propio, passkeys, auditoría dedicada de cambios de rol) no bloquea el piloto actual porque ya hay sesión real y comprobación de propiedad en cada endpoint; sí vale la pena cerrarlo antes de dar acceso a personal de cocina/entrega que no tenga ya una cuenta de Google o correo verificable.
 
 ### Fase 9 — Piloto controlado
 
@@ -520,12 +517,12 @@ El login puede implementarse en esta etapa porque las funcionalidades anteriores
 
 **Demostración:** jornada simulada completa, incluyendo internet intermitente, pedido tardío e incidencia.
 
-### Fase 10 — Tarjetas
+### Fase 10 — Tarjetas (implementada, diciembre 2026)
 
-- seleccionar adquirente/proveedor disponible en Honduras;
-- checkout tokenizado y webhooks;
-- conciliación, reembolso, contracargos y reportes;
-- revisión de alcance PCI.
+- adquirente/proveedor: Cybersource sobre BAC Credomatic, ambiente sandbox;
+- checkout tokenizado: Cybersource Unified Checkout (hospedado, no Flex Microform);
+- reembolso implementado desde Admin; contracargos y reportes de conciliación todavía no;
+- alcance PCI reducido por diseño (Unified Checkout nunca expone el número de tarjeta al Worker ni al navegador de Pipiro), pero la revisión formal de alcance PCI con el adquirente sigue pendiente antes de pasar de sandbox a producción real con tarjetas vivas.
 
 ## 15. Publicación de demos en vivo
 
@@ -611,4 +608,5 @@ Pipiro estará listo para pedidos reales cuando, como mínimo:
 - La sesión se guarda como token aleatorio; D1 conserva únicamente su hash.
 - La cookie de producción es `HttpOnly`, `Secure`, `SameSite=Lax` y no tiene acceso desde JavaScript.
 - `GOOGLE_CLIENT_SECRET` nunca se coloca en `wrangler.jsonc`, React o Git. Se instala con `wrangler secret put`.
-- La demo continúa abierta hasta que los endpoints de pedidos cambien del actor demo a la sesión autenticada.
+
+**Corrección (diciembre 2026):** ya no es así. El actor demo (`user_demo_family`, etc.) solo se usa cuando `DEMO_MODE` es `"true"` y el host de la solicitud es privado (`localhost`, `127.0.0.1`, IP privada o rango Tailscale) — verificado en `isPrivateDemoHost`. En los tres dominios públicos de producción no hay demo abierta: todo endpoint de pedidos exige la sesión autenticada real. De hecho, `user_demo_family` fue eliminado de la base de datos real por una migración posterior (`0017_remove_demo_family_and_bank_reporting.sql`) precisamente para que no quedara disponible fuera de desarrollo local.
