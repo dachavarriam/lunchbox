@@ -43,6 +43,8 @@ type DemoOrderRow = {
   delivery_time: string;
   student_name: string;
   classroom: string;
+  grade: string;
+  section: string;
   dish: string;
   allergies: string | null;
   special_instructions: string | null;
@@ -291,6 +293,7 @@ async function loadDemoOrders(env: Env, actorUserId: string | null): Promise<Dem
             s.first_name || ' ' || s.last_name AS student_name,
             s.delivery_notes AS student_delivery_notes,
             c.grade || ' ' || c.section || ' · ' || COALESCE(c.classroom_name, '') AS classroom,
+            c.grade, c.section,
             o.allergy_snapshot AS allergies,
             o.special_instructions,
             u.display_name AS guardian_name, u.email AS guardian_email,

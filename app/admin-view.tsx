@@ -203,7 +203,7 @@ export function AdminView({
       <div className="ops-grid" data-admin-section={adminSection}>
         <PrepSummaryPanel />
         <SalesAnalyticsPanel />
-        <PaymentSettingsPanel showToast={showToast} />
+        <PaymentsListPanel orders={orders} />
         <CreditAdminPanel showToast={showToast} refresh={refreshOrders} />
         <SupportAdminPanel showToast={showToast} />
         <StaffAccessPanel showToast={showToast} />
@@ -262,7 +262,7 @@ export function AdminView({
         <section className="panel wide-panel flow-panel">
           <div className="panel-title">
             <div><span className="panel-icon">◎</span><div><h2>Flujo de entrega</h2><p>Seguimiento por etapa</p></div></div>
-            <button className="text-button">Ver operación →</button>
+            <button className="text-button" onClick={() => setAdminSection("payments")}>Ver operación →</button>
           </div>
           <div className="flow-summary">
             {flowRows.map(([label, value], index) => (
@@ -494,6 +494,130 @@ function CreditAdminPanel({ showToast, refresh }: { showToast: (message: string)
   };
   const selected = customers.find((customer) => customer.id === userId);
   return <section className="panel credit-panel wide-panel"><div className="panel-title"><div><span className="panel-icon">L</span><div><h2>Crédito de cliente</h2><p>Selecciona exactamente quién recibirá el saldo</p></div></div>{selected && <span className="safe-chip">Saldo {money.format(selected.credit_balance_cents / 100)}</span>}</div><div className="admin-inline-form"><label className="credit-recipient"><span>Cliente</span><select value={userId} onChange={(event) => setUserId(event.target.value)}>{customers.map((customer) => <option value={customer.id} key={customer.id}>{customer.display_name} · {customer.email}</option>)}</select></label><label><span>Monto HNL</span><input inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="150.00" /></label><label><span>Motivo</span><input value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Cancelación o ajuste" /></label><button disabled={!userId || !amount || reason.trim().length < 3} onClick={() => void grant()}>Crear crédito</button></div></section>;
+}
+
+const PAYMENT_STATUS_LABEL: Record<string, string> = {
+  pending: "Pendiente", under_review: "En revisión", approved: "Aprobado", rejected: "Rechazado",
+  amount_mismatch: "Monto no coincide", expired: "Vencido", cancelled: "Cancelado",
+  refund_pending: "Reembolso pendiente", refunded: "Reembolsado",
+};
+const PAYMENT_METHOD_LABEL: Record<string, string> = { card: "Tarjeta", bank_transfer: "Transferencia" };
+
+type PaymentGroupBy = "none" | "grade" | "section" | "service_date" | "payment_status" | "payment_method";
+
+const PAYMENT_GROUP_LABEL: Record<PaymentGroupBy, string> = {
+  none: "Sin agrupar", grade: "Grado", section: "Sección", service_date: "Día",
+  payment_status: "Estado", payment_method: "Método",
+};
+
+function uniqueSorted(values: Array<string | null | undefined>): string[] {
+  return Array.from(new Set(values.filter((value): value is string => Boolean(value)))).sort();
+}
+
+function PaymentsListPanel({ orders }: { orders: DemoOrder[] }) {
+  const [gradeFilter, setGradeFilter] = useState("all");
+  const [sectionFilter, setSectionFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [methodFilter, setMethodFilter] = useState("all");
+  const [groupBy, setGroupBy] = useState<PaymentGroupBy>("none");
+
+  const grades = useMemo(() => uniqueSorted(orders.map((order) => order.grade)), [orders]);
+  const sections = useMemo(
+    () => uniqueSorted(orders.filter((order) => gradeFilter === "all" || order.grade === gradeFilter).map((order) => order.section)),
+    [orders, gradeFilter],
+  );
+
+  const filtered = useMemo(() => orders.filter((order) =>
+    (gradeFilter === "all" || order.grade === gradeFilter) &&
+    (sectionFilter === "all" || order.section === sectionFilter) &&
+    (statusFilter === "all" || order.payment_status === statusFilter) &&
+    (methodFilter === "all" || order.payment_method === methodFilter)
+  ), [orders, gradeFilter, sectionFilter, statusFilter, methodFilter]);
+
+  const approved = filtered.filter((order) => order.payment_status === "approved");
+  const approvedTotalCents = approved.reduce((sum, order) => sum + order.total_cents, 0);
+
+  const groupKey = useCallback((order: DemoOrder): string => {
+    switch (groupBy) {
+      case "grade": return order.grade || "—";
+      case "section": return `${order.grade} ${order.section}`.trim() || "—";
+      case "service_date": return formatDateIdLabel(order.service_date, "es");
+      case "payment_status": return PAYMENT_STATUS_LABEL[order.payment_status] ?? order.payment_status;
+      case "payment_method": return PAYMENT_METHOD_LABEL[order.payment_method] ?? order.payment_method;
+      default: return "";
+    }
+  }, [groupBy]);
+
+  const groups = useMemo(() => {
+    if (groupBy === "none") return [{ label: "", rows: filtered }];
+    const byKey = new Map<string, DemoOrder[]>();
+    for (const order of filtered) {
+      const key = groupKey(order);
+      byKey.set(key, [...(byKey.get(key) ?? []), order]);
+    }
+    return Array.from(byKey.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([label, rows]) => ({ label, rows }));
+  }, [filtered, groupBy, groupKey]);
+
+  const row = (order: DemoOrder) => (
+    <tr key={order.id}>
+      <td>{formatDateIdLabel(order.service_date, "es")}</td>
+      <td>{order.grade} {order.section}</td>
+      <td>{order.student_name}</td>
+      <td>{order.guardian_name}</td>
+      <td>{order.dish}</td>
+      <td>{money.format(order.total_cents / 100)}</td>
+      <td>{PAYMENT_METHOD_LABEL[order.payment_method] ?? order.payment_method}</td>
+      <td>{PAYMENT_STATUS_LABEL[order.payment_status] ?? order.payment_status}</td>
+    </tr>
+  );
+
+  return (
+    <section className="panel wide-panel payments-list-panel">
+      <div className="panel-title">
+        <div><span className="panel-icon">$</span><div><h2>Pagos</h2><p>{filtered.length} pedidos · {approved.length} aprobados · {money.format(approvedTotalCents / 100)} cobrado</p></div></div>
+      </div>
+      <div className="payments-filters">
+        <label><span>Grado</span><select value={gradeFilter} onChange={(event) => { setGradeFilter(event.target.value); setSectionFilter("all"); }}>
+          <option value="all">Todos</option>
+          {grades.map((grade) => <option key={grade} value={grade}>{grade}</option>)}
+        </select></label>
+        <label><span>Sección</span><select value={sectionFilter} onChange={(event) => setSectionFilter(event.target.value)}>
+          <option value="all">Todas</option>
+          {sections.map((section) => <option key={section} value={section}>{section}</option>)}
+        </select></label>
+        <label><span>Estado</span><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+          <option value="all">Todos</option>
+          {uniqueSorted(orders.map((order) => order.payment_status)).map((status) => <option key={status} value={status}>{PAYMENT_STATUS_LABEL[status] ?? status}</option>)}
+        </select></label>
+        <label><span>Método</span><select value={methodFilter} onChange={(event) => setMethodFilter(event.target.value)}>
+          <option value="all">Todos</option>
+          {uniqueSorted(orders.map((order) => order.payment_method)).map((method) => <option key={method} value={method}>{PAYMENT_METHOD_LABEL[method] ?? method}</option>)}
+        </select></label>
+        <label><span>Agrupar por</span><select value={groupBy} onChange={(event) => setGroupBy(event.target.value as PaymentGroupBy)}>
+          {(Object.keys(PAYMENT_GROUP_LABEL) as PaymentGroupBy[]).map((key) => <option key={key} value={key}>{PAYMENT_GROUP_LABEL[key]}</option>)}
+        </select></label>
+      </div>
+      {groups.map((group) => (
+        <div key={group.label || "all"} className="payments-group">
+          {groupBy !== "none" && (
+            <div className="payments-group-title">
+              <strong>{group.label}</strong>
+              <span>{group.rows.length} pedidos · {money.format(group.rows.reduce((sum, order) => sum + order.total_cents, 0) / 100)}</span>
+            </div>
+          )}
+          <table className="prep-table">
+            <thead><tr><th>Fecha</th><th>Grado/sección</th><th>Estudiante</th><th>Guardián</th><th>Platillo</th><th>Monto</th><th>Método</th><th>Estado</th></tr></thead>
+            <tbody>
+              {group.rows.map(row)}
+              {!group.rows.length && <tr><td colSpan={8}>Todavía no hay pedidos.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      ))}
+    </section>
+  );
 }
 
 function StaffAccessPanel({ showToast }: { showToast: (message: string) => void }) {

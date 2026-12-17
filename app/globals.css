@@ -1287,16 +1287,26 @@ body:has(.floating-cart) .toast { bottom: 100px; }
 .ops-grid[data-admin-section="overview"] > .flow-panel,
 .ops-grid[data-admin-section="overview"] > .prep-summary-panel,
 .ops-grid[data-admin-section="analytics"] > .analytics-panel,
-.ops-grid[data-admin-section="payments"] > .transfer-panel,
+.ops-grid[data-admin-section="payments"] > .payments-list-panel,
 .ops-grid[data-admin-section="menu"] > .import-panel,
 .ops-grid[data-admin-section="menu"] > .catalog-panel,
 .ops-grid[data-admin-section="menu"] > .calendar-manager,
 .ops-grid[data-admin-section="customers"] > .credit-panel,
 .ops-grid[data-admin-section="support"] > .support-admin-panel,
-.ops-grid[data-admin-section="settings"] > .payment-settings-panel,
 .ops-grid[data-admin-section="settings"] > .staff-access-panel,
 .ops-grid[data-admin-section="settings"] > .delivery-confirmations-panel,
 .ops-grid[data-admin-section="settings"] > .audit-log-panel { display: block; }
+
+.payments-list-panel table { margin-top: 12px; }
+.payments-list-panel td, .payments-list-panel th { white-space: nowrap; }
+.payments-filters { align-items: end; display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.payments-filters label { display: grid; gap: 4px; }
+.payments-filters label span { color: var(--muted); font-size: 12px; font-weight: 800; }
+.payments-filters select { background: #f8faff; border: 1px solid #ced9e8; border-radius: 9px; color: var(--navy); font: inherit; font-size: 13px; min-height: 38px; padding: 6px 10px; }
+.payments-group { margin-top: 18px; }
+.payments-group-title { align-items: baseline; display: flex; gap: 8px; justify-content: space-between; margin-bottom: 6px; }
+.payments-group-title strong { font-size: 14px; }
+.payments-group-title span { color: var(--muted); font-size: 12px; }
 
 .analytics-heading { align-items: end; gap: 18px; }
 .analytics-filters { align-items: end; display: flex; flex-wrap: wrap; gap: 8px; }

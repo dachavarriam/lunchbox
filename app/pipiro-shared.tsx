@@ -101,6 +101,8 @@ export type DemoOrder = {
   delivery_time: string;
   student_name: string;
   classroom: string;
+  grade: string;
+  section: string;
   dish: string;
   allergies: string | null;
   special_instructions: string | null;

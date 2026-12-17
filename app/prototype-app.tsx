@@ -615,6 +615,8 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
           openProfile={setProfileStudent}
           openHistory={() => setHistoryOpen(true)}
           openSupport={() => setSupportOpen(true)}
+          activeTab={historyOpen ? "orders" : supportOpen ? "help" : profileStudent ? "profile" : "home"}
+          goHome={() => { setHistoryOpen(false); setSupportOpen(false); setProfileStudent(null); }}
           availability={availability}
           pushState={pushState}
           activatePush={activatePush}
@@ -777,6 +779,8 @@ type FamilyViewProps = {
   openProfile: (student: Student | "new") => void;
   openHistory: () => void;
   openSupport: () => void;
+  activeTab: "home" | "orders" | "help" | "profile";
+  goHome: () => void;
   availability: Availability | null;
   pushState: PushState;
   activatePush: () => Promise<void>;
@@ -808,6 +812,8 @@ function FamilyView({
   openProfile,
   openHistory,
   openSupport,
+  activeTab,
+  goHome,
   availability,
   pushState,
   activatePush,
@@ -1013,10 +1019,10 @@ function FamilyView({
       </section>
 
       <nav className="mobile-nav" aria-label="Navegación principal">
-        <button className="active"><span><PipiroIcon name="home" /></span>{language === "es" ? "Inicio" : "Home"}</button>
-        <button onClick={openHistory}><span><PipiroIcon name="orders" /></span>{language === "es" ? "Pedidos" : "Orders"}</button>
-        <button onClick={openSupport}><span><PipiroIcon name="help" /></span>{language === "es" ? "Ayuda" : "Help"}</button>
-        <button onClick={() => openProfile(currentStudent)}><span><PipiroIcon name="user" /></span>{language === "es" ? "Perfil" : "Profile"}</button>
+        <button className={activeTab === "home" ? "active" : ""} aria-current={activeTab === "home" ? "page" : undefined} onClick={goHome}><span><PipiroIcon name="home" /></span>{language === "es" ? "Inicio" : "Home"}</button>
+        <button className={activeTab === "orders" ? "active" : ""} aria-current={activeTab === "orders" ? "page" : undefined} onClick={openHistory}><span><PipiroIcon name="orders" /></span>{language === "es" ? "Pedidos" : "Orders"}</button>
+        <button className={activeTab === "help" ? "active" : ""} aria-current={activeTab === "help" ? "page" : undefined} onClick={openSupport}><span><PipiroIcon name="help" /></span>{language === "es" ? "Ayuda" : "Help"}</button>
+        <button className={activeTab === "profile" ? "active" : ""} aria-current={activeTab === "profile" ? "page" : undefined} onClick={() => openProfile(currentStudent)}><span><PipiroIcon name="user" /></span>{language === "es" ? "Perfil" : "Profile"}</button>
       </nav>
 
       {cartCount > 0 && (
