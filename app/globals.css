@@ -216,6 +216,8 @@ input:focus-visible {
   margin-bottom: 35px;
 }
 
+.ops-heading-actions { align-items: center; display: flex; gap: 10px; }
+
 .eyebrow {
   color: var(--blue);
   font-size: 12px;
@@ -330,6 +332,8 @@ input:focus-visible {
   font-size: 12px;
   font-weight: 800;
 }
+
+a.text-button { text-decoration: none; }
 
 .student-list {
   display: grid;
@@ -1176,10 +1180,11 @@ body:has(.floating-cart) .toast { bottom: 100px; }
   .dish-footer > strong { font-size: 14px; }
   .add-button { font-size: 12px; padding: 8px 10px; }
   .quantity-control button { height: 25px; width: 23px; }
-  .mobile-nav { align-items: center; background: rgba(255,255,255,.97); border-top: 1px solid var(--line); bottom: 0; display: grid; grid-template-columns: repeat(4, 1fr); left: 0; padding: 7px 6px calc(7px + env(safe-area-inset-bottom)); position: fixed; width: 100%; z-index: 45; }
+  .mobile-nav { align-items: center; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); background: rgba(255,255,255,.85); border-top: 1px solid var(--line); bottom: 0; display: grid; grid-template-columns: repeat(4, 1fr); left: 0; padding: 7px 6px calc(7px + env(safe-area-inset-bottom)); position: fixed; width: 100%; z-index: 45; }
   .mobile-nav button { align-items: center; background: transparent; border: 0; color: #8791a3; display: flex; flex-direction: column; font-size: 13px; font-weight: 750; gap: 4px; }
-  .mobile-nav button span { font-size: 19px; }
+  .mobile-nav button span { align-items: center; border-radius: 999px; display: flex; font-size: 19px; height: 30px; justify-content: center; transition: background-color .15s ease; width: 46px; }
   .mobile-nav button.active { color: var(--blue); }
+  .mobile-nav button.active span { background: color-mix(in srgb, var(--blue) 14%, transparent); }
   .floating-cart { bottom: calc(70px + env(safe-area-inset-bottom)); min-width: 0; width: calc(100% - 30px); }
   .ops-heading { gap: 15px; }
   .primary-action { flex: 0 0 auto; font-size: 12px; padding: 10px; }
@@ -1398,7 +1403,7 @@ body:has(.floating-cart) .toast { bottom: 100px; }
 .family-account-state .confirm-button { margin-top: 1.4rem; width: auto; }
 
 @media (max-width: 720px) {
-  .admin-section-nav { margin-inline: -0.25rem; padding-inline: 0.25rem; }
+  .admin-section-nav { margin-inline: -0.25rem; mask-image: linear-gradient(to right, black calc(100% - 28px), transparent 100%); padding-inline: 0.25rem; -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent 100%); }
   .analytics-heading { align-items: stretch; flex-direction: column; }
   .analytics-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analytics-filters button { grid-column: 1 / -1; }

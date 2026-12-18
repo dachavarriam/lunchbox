@@ -285,6 +285,18 @@ async function pruneAuditLog(env: Env, retentionDays = 180): Promise<void> {
     .bind(`-${retentionDays} days`).run();
 }
 
+/**
+ * Admin, Cocina y Entrega son dominios separados en producción con cookies de sesión
+ * `__Host-` (sin atributo Domain, por diseño — no se comparten entre subdominios). Por
+ * eso el botón para cruzar de una superficie a otra no puede ser una ruta relativa en
+ * producción: debe apuntar al origen real de la otra superficie, y quien llegue ahí
+ * inicia sesión de nuevo en ese dominio (misma cuenta, nueva sesión, no un salto silencioso).
+ */
+function crossSurfaceUrl(env: Env, url: URL, target: "admin" | "kitchen"): string {
+  if (isPrivateDemoHost(url.hostname)) return target === "admin" ? "/admin" : "/cocina";
+  return target === "admin" ? `${env.ADMIN_ORIGIN}/admin` : `${env.KDS_ORIGIN}/cocina`;
+}
+
 async function loadDemoOrders(env: Env, actorUserId: string | null): Promise<DemoOrderRow[]> {
   await expireUnpaidBatches(env);
   const result = await env.DB.prepare(
@@ -434,6 +446,7 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
       paymentIssues: issues.results,
       supportRequests: support.results,
       notifications: notifications.results,
+      ...(adminBootstrapRequest ? { kitchenUrl: crossSurfaceUrl(env, url, "kitchen") } : {}),
     });
   }
 
@@ -1142,7 +1155,7 @@ async function handleDemoApi(request: Request, env: Env, url: URL): Promise<Resp
         ready_at: order.ready_at,
         print_jobs_queued: order.print_jobs_queued,
       }));
-    return json({ orders: kdsOrders });
+    return json({ orders: kdsOrders, adminUrl: actor.roles.includes("admin") ? crossSurfaceUrl(env, url, "admin") : null });
   }
 
   if (request.method === "POST" && url.pathname === "/api/demo/kds/deliver-all") {

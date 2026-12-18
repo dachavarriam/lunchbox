@@ -4,11 +4,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { PipiroIcon, APP_TIME_ZONE } from "./pipiro-shared";
 import type { KdsOrder, KdsStage } from "./pipiro-shared";
 
-export function KitchenView({ orders, advanceOrder, queuePrint, showToast }: {
+export function KitchenView({ orders, advanceOrder, queuePrint, showToast, adminUrl }: {
   orders: KdsOrder[];
   advanceOrder: (id: string) => Promise<void>;
   queuePrint: (id: string, jobType: "kitchen_ticket" | "package_label") => Promise<void>;
   showToast: (message: string) => void;
+  adminUrl: string | null;
 }) {
   const stages: KdsStage[] = ["Nuevas", "Preparando", "Listas", "Empacadas"];
   const count = useMemo(() => orders.filter((order) => order.stage !== "Empacadas").length, [orders]);
@@ -44,6 +45,7 @@ export function KitchenView({ orders, advanceOrder, queuePrint, showToast }: {
           <p className="eyebrow">KDS · EIS</p>
           <h1>Servicio de almuerzo</h1>
           <span><i /> Conectado · actualización en vivo</span>
+          {adminUrl && <a className="text-button" href={adminUrl}>Ver Administración →</a>}
         </div>
         <div className="kds-stats">
           <div><small>Pendientes</small><strong>{count}</strong></div>

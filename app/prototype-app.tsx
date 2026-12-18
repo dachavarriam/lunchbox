@@ -48,6 +48,7 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
   const [profileStudent, setProfileStudent] = useState<Student | "new" | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
+  const [crossSurfaceUrl, setCrossSurfaceUrl] = useState<string | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [adminDish, setAdminDish] = useState<Dish | "new" | null>(null);
   const [availability, setAvailability] = useState<Availability | null>(null);
@@ -178,6 +179,8 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
         paymentIssues?: PaymentIssue[];
         notifications?: AppNotification[];
         supportRequests?: SupportRequest[];
+        kitchenUrl?: string;
+        adminUrl?: string | null;
         students?: Array<{
           id: string; first_name: string; last_name: string; delivery_notes: string | null;
           grade: string; section: string; classroom_name: string | null; building: string | null;
@@ -191,6 +194,8 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
       if (payload.paymentIssues) setPaymentIssues(payload.paymentIssues);
       if (payload.notifications) setNotifications(payload.notifications);
       if (payload.supportRequests) setSupportRequests(payload.supportRequests);
+      if (surface === "admin") setCrossSurfaceUrl(payload.kitchenUrl ?? null);
+      if (surface === "kitchen") setCrossSurfaceUrl(payload.adminUrl ?? null);
       if (surface === "family") {
         const colors = ["#4b70b5", "#4c8f94", "#b63d3a", "#9a5f7d"];
         const mapped = (payload.students ?? []).map((student, index): Student => ({
@@ -680,6 +685,7 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
             dishes={catalogDishes}
             editDish={setAdminDish}
             adminName={authenticatedUser?.display_name ?? "Administrador"}
+            kitchenUrl={crossSurfaceUrl}
           />
         </Suspense>
       )}
@@ -690,7 +696,7 @@ export function PrototypeApp({ initialSurface = "family", nowIso }: { initialSur
       )}
       {surface === "kitchen" && !isDeliveryOnly && (
         <Suspense fallback={<SurfaceLoading />}>
-          <LazyKitchenView orders={kdsOrders} advanceOrder={advanceOrder} queuePrint={queuePrint} showToast={showToast} />
+          <LazyKitchenView orders={kdsOrders} advanceOrder={advanceOrder} queuePrint={queuePrint} showToast={showToast} adminUrl={crossSurfaceUrl} />
         </Suspense>
       )}
 

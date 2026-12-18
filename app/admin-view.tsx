@@ -75,9 +75,11 @@ export function AdminView({
   dishes,
   editDish,
   adminName,
+  kitchenUrl,
 }: {
   showToast: (message: string) => void;
   todayLabel: string;
+  kitchenUrl: string | null;
   orders: DemoOrder[];
   refreshOrders: () => Promise<void>;
   dishes: Dish[];
@@ -182,7 +184,10 @@ export function AdminView({
           <h1>Buenos días, {firstName}</h1>
           <p>Todo lo importante para la jornada de hoy.</p>
         </div>
-        <button className="primary-action" onClick={() => editDish("new")}>+ Nuevo platillo</button>
+        <div className="ops-heading-actions">
+          {kitchenUrl && <a className="text-button" href={kitchenUrl}>Ver Cocina →</a>}
+          <button className="primary-action" onClick={() => editDish("new")}>+ Nuevo platillo</button>
+        </div>
       </section>
 
       <nav className="admin-section-nav" aria-label="Secciones de administración">
